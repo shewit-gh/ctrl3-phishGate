@@ -1,4 +1,4 @@
-"""Seam S3 (Junhee): action agent -> gate -> tools.
+"""Seam S3: action agent -> gate -> tools.
 
 Proposal seam test: a fourth action, or a message with a field that is not on
 the allow-list, must be refused by the gate and logged.

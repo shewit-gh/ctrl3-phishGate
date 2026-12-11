@@ -11,7 +11,8 @@
     python -m phishgate.cli serve                 # the analyst page on http://127.0.0.1:5000
     python -m phishgate.cli monitor
 
-`serve` opens the same analyst actions as a local web page (phishgate/web.py).
+The analyst works through this CLI or through the local web page (`serve`).
+Inside the container, which has no network, the CLI is the only way.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import argparse
 import json
 from pathlib import Path
 
-from .agents import OllamaClient, StubLLM
+from .agents import OllamaClient, StubLLM, default_model
 from .audit.monitor import load_markers
 from .audit import AbuseMonitor, AuditLog
 from .pipeline import PhishGate
@@ -48,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="triage one .eml file")
     run.add_argument("eml")
     run.add_argument("--llm", choices=["stub", "ollama"], default="stub")
-    run.add_argument("--model", default="qwen2.5:14b")
+    run.add_argument("--model", default=default_model())
     run.add_argument("--stub-file", help="JSON list of canned model outputs for --llm stub")
 
     lc = sub.add_parser("load-corpus", help="index a folder of .eml files into the workspace")
@@ -66,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     srv = sub.add_parser("serve", help="analyst web page (binds to 127.0.0.1 only)")
     srv.add_argument("--port", type=int, default=5000)
     srv.add_argument("--llm", choices=["stub", "ollama"], default="stub")
-    srv.add_argument("--model", default="qwen2.5:14b")
+    srv.add_argument("--model", default=default_model())
     srv.add_argument("--stub-file", help="JSON list of canned model outputs for --llm stub")
 
     args = ap.parse_args(argv)

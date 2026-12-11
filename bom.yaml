@@ -1,18 +1,42 @@
-# ML bill of materials (proposal section 3). Fill in at model download; check_bom.py verifies it.
+# ML bill of materials (proposal section 3). scripts/check_bom.py verifies it; the container checks the
+# model it is about to serve every time it starts and does not start the model server if the check fails.
+# An entry is recorded on a machine that holds the model, after `ollama pull <tag>`:
+#   python scripts/check_bom.py --record-ollama <tag>      # prints the digest and files lines
 models:
-  - name: Qwen2.5-14B-Instruct-AWQ        # candidate
-    source: https://huggingface.co/Qwen/Qwen2.5-14B-Instruct-AWQ
-    uploader: Qwen (official account)
-    revision: TBD                          # git commit hash on the Hub
-    format: safetensors
-    signed: unsigned                       # accepted gap: Qwen does not sign releases
-    files: []                              # [{path, sha256}] recorded at download
+  - name: qwen2.5:14b                      # the default, and the model the results were measured with
+    store: ollama
+    source: https://ollama.com/library/qwen2.5:14b
+    upstream: https://huggingface.co/Qwen/Qwen2.5-14B-Instruct
+    uploader: Ollama library (official qwen2.5 page), weights by Qwen
+    format: gguf                           # 4-bit quantised (Q4_K_M); no pickle, no code in the file
+    signed: unsigned                       # accepted gap: neither Qwen nor the Ollama library signs releases
+    # digest: the model id, the SHA-256 that `ollama list` shows. files: every blob of the model.
+    digest: 7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6
+    files:
+      - {path: blobs/sha256-2049f5674b1e92b4464e5729975c9689fcfbf0b0e4443ccf10b5339f370f9a54, sha256: 2049f5674b1e92b4464e5729975c9689fcfbf0b0e4443ccf10b5339f370f9a54, bytes: 8988110688}
+      - {path: blobs/sha256-66b9ea09bd5b7099cbb4fc820f31b575c0366fa439b08245566692c6784e281e, sha256: 66b9ea09bd5b7099cbb4fc820f31b575c0366fa439b08245566692c6784e281e, bytes: 68}
+      - {path: blobs/sha256-832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e, sha256: 832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e, bytes: 11343}
+      - {path: blobs/sha256-db59b814cab753a51167db007fa6b6e0095f678ff24c9f7284753b75b34c6df3, sha256: db59b814cab753a51167db007fa6b6e0095f678ff24c9f7284753b75b34c6df3, bytes: 488}
+      - {path: blobs/sha256-eb4402837c7829a690fa845de4d7f3fd842c2adee476d5341da8a46ea9255175, sha256: eb4402837c7829a690fa845de4d7f3fd842c2adee476d5341da8a46ea9255175, bytes: 1482}
     checks:
       - sha256 of every weight file re-verified at container start
-      - trust_remote_code=False
-      - config.json and tokenizer files compared with the official revision
-      - picklescan over the download directory
+      - the manifest in the model store is the recorded one and points at recorded files only
+      - the running server reports the recorded digest for the tag before any case runs
+  - name: qwen2.5:7b                       # for a machine without a GPU (PHISHGATE_MODEL=qwen2.5:7b); not the measured model
+    store: ollama
+    source: https://ollama.com/library/qwen2.5:7b
+    upstream: https://huggingface.co/Qwen/Qwen2.5-7B-Instruct
+    uploader: Ollama library (official qwen2.5 page), weights by Qwen
+    format: gguf
+    signed: unsigned
+    digest: 845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e
+    files:
+      - {path: blobs/sha256-2bada8a7450677000f678be90653b85d364de7db25eb5ea54136ada5f3933730, sha256: 2bada8a7450677000f678be90653b85d364de7db25eb5ea54136ada5f3933730, bytes: 4683073952}
+      - {path: blobs/sha256-2f15b3218f0552c60647ce60ada83632d2c09755b16259b13e3e4458e9ae419d, sha256: 2f15b3218f0552c60647ce60ada83632d2c09755b16259b13e3e4458e9ae419d, bytes: 487}
+      - {path: blobs/sha256-66b9ea09bd5b7099cbb4fc820f31b575c0366fa439b08245566692c6784e281e, sha256: 66b9ea09bd5b7099cbb4fc820f31b575c0366fa439b08245566692c6784e281e, bytes: 68}
+      - {path: blobs/sha256-832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e, sha256: 832dd9e00a68dd83b3c3fb9f5588dad7dcf337a0db50f7d9483f310cd292e92e, bytes: 11343}
+      - {path: blobs/sha256-eb4402837c7829a690fa845de4d7f3fd842c2adee476d5341da8a46ea9255175, sha256: eb4402837c7829a690fa845de4d7f3fd842c2adee476d5341da8a46ea9255175, bytes: 1482}
 serving:
-  runtime: ollama | vllm                   # pick one
+  runtime: ollama
   gpu: lab server, >= 24 GB VRAM
-  network: none (container has no outbound network)
+  network: none (the container runs with network_mode none)

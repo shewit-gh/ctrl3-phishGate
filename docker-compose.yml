@@ -1,0 +1,36 @@
+# One container, no network. The model server and the pipeline run inside it and talk over
+# loopback; nothing can connect in and nothing can connect out (proposal sections 1 and 3).
+#
+#   docker compose build                      # needs network once, for the base images and PyPI
+#   docker compose up -d                      # checks the weights against bom.yaml, then starts the model server
+#   docker compose logs phishgate             # "Model server ready", or the reason it refused to start
+#   docker compose exec phishgate python -m phishgate.cli run /cases/mail.eml --llm ollama
+#   docker compose exec phishgate python -m phishgate.cli queue
+#   docker compose down
+#
+# OLLAMA_MODELS on the host is the Ollama model store that holds the pulled model
+# (default ~/.ollama/models). Reported mails go in ./cases on the host.
+# With an NVIDIA GPU:  docker compose -f docker-compose.yml -f docker-compose.gpu.yml up -d
+#
+# The model is qwen2.5:14b, the one the results were measured with. Without a GPU, set
+#   PHISHGATE_MODEL=qwen2.5:7b  and  PHISHGATE_MODEL_TIMEOUT=600   (seconds per model answer)
+# in the shell or in a .env file before `docker compose up -d`. The model must be an entry of bom.yaml.
+
+services:
+  phishgate:
+    build: .
+    image: phishgate:1.0
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      PHISHGATE_MODEL: ${PHISHGATE_MODEL:-qwen2.5:14b}
+      PHISHGATE_MODEL_TIMEOUT: ${PHISHGATE_MODEL_TIMEOUT:-120}
+    volumes:
+      - ${OLLAMA_MODELS:-~/.ollama/models}:/models:ro     # weights: read-only, verified at start
+      - ./cases:/cases:ro                                 # the reported .eml files, read-only
+      - workspace:/app/workspace                          # cases, queue, quarantine, outbox, audit log
+
+volumes:
+  workspace:

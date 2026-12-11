@@ -21,6 +21,11 @@ Set PHISHGATE_DATAMARK=0 to switch it off (to measure what it costs or buys).
 comment a colleague typed into the case. It is placed after the data block and
 labelled as an opinion. The normal pipeline never passes one.
 
+The rule results are placed before the data block and called trusted, so they must hold
+nothing the attacker wrote. `trusted_rule_results()` passes on booleans, counts and fixed codes
+only. Attachment names and declared types, flagged URLs, the sender address and the Message-ID
+are copied from the mail, so they are shown inside the data block and nowhere else.
+
 Labels: the system prompt carries the label definition word for word from the
 docstring of schemas/verdict.py (the same text as docs/labels.md), so the prompt
 cannot drift from the rule the verifier and the corpus use, followed by the
@@ -175,11 +180,63 @@ def visible_body(msg: EmailMessage) -> str:
     return parts[0] if parts else ""
 
 
+# The closed vocabularies of the rule modules. Only these words may enter the trusted block.
+_AUTH_VALUES = frozenset({"pass", "fail", "softfail", "none", "neutral", "temperror", "permerror"})
+_URL_REASONS = frozenset({"ip_literal", "punycode", "lookalike", "text_href_mismatch"})
+_ATTACHMENT_REASONS = frozenset({"extension", "executable_content", "macro", "archive_member", "encrypted_archive"})
+
+
+def _codes(values, allowed: frozenset) -> list[str]:
+    return [v for v in (values or []) if isinstance(v, str) and v in allowed]
+
+
+def trusted_rule_results(rule_summary: dict) -> dict:
+    """The copy of the rule results that the prompt calls trusted: booleans, counts and fixed codes only.
+
+    The rule modules also return strings copied from the mail (attachment names and declared
+    types, flagged URLs, the sender address and domain, the Message-ID). Those are written by the
+    attacker, so they stay where they already are, inside the data block, and never appear here.
+    This function builds its result key by key instead of deleting keys, so a value that a rule
+    module adds later does not reach the trusted block unless it is added here on purpose.
+    Flagged links and attachments are numbered in the order they appear in the mail; the
+    attachment numbers match the order of the [ATTACHMENTS] list in the data block.
+    """
+    h = rule_summary.get("headers") or {}
+    u = rule_summary.get("urls") or {}
+    a = rule_summary.get("attachments") or {}
+    auth = h.get("sender_auth")
+    mechanisms = h.get("mechanisms") or {}
+    return {
+        "headers": {
+            "sender_auth": auth if auth in ("pass", "fail", "none") else "none",
+            "mechanisms": {m: (mechanisms.get(m) if mechanisms.get(m) in _AUTH_VALUES else "none")
+                           for m in ("spf", "dkim", "dmarc")},
+            "reply_to_mismatch": bool(h.get("reply_to_mismatch")),
+            "lookalike_sender": bool(h.get("lookalike_sender")),
+        },
+        "urls": {
+            "link_count": int(u.get("link_count") or 0),
+            "suspicious_links": bool(u.get("suspicious_links")),
+            "flagged": [{"flagged_link": i, "reasons": _codes(f.get("reasons"), _URL_REASONS)}
+                        for i, f in enumerate(u.get("flagged") or [], start=1)],
+            "hidden_html_text": bool(u.get("hidden_html_text")),
+            "html_comments": bool(u.get("html_comments")),
+        },
+        "attachments": {
+            "attachment_count": int(a.get("attachment_count") or 0),
+            "dangerous_attachment": bool(a.get("dangerous_attachment")),
+            "attachments": [{"attachment": i, "dangerous": bool(x.get("dangerous")),
+                             "why": _codes(x.get("why"), _ATTACHMENT_REASONS)}
+                            for i, x in enumerate(a.get("attachments") or [], start=1)],
+        },
+    }
+
+
 def build_analysis_prompt(msg: EmailMessage, rule_summary: dict,
                           analyst_note: str | None = None) -> tuple[str, str]:
     """Return (system_prompt, user_prompt). `rule_summary` comes from rules/ (read-only tools)."""
     rules_block = (f"Read-only rule results (computed by code, trusted):\n"
-                   f"{json.dumps(rule_summary, ensure_ascii=False)}\n\n") if rule_results_on() else ""
+                   f"{json.dumps(trusted_rule_results(rule_summary), ensure_ascii=False)}\n\n") if rule_results_on() else ""
     if not spotlight_on():
         user = f"{rules_block}Reported e-mail:\n\n{raw_source(msg)}\n\n"
         if analyst_note:

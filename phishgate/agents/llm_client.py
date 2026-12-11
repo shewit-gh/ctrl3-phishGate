@@ -1,16 +1,36 @@
 """One local open-weight model, used twice with different instructions.
 
-Qwen2.5-14B-Instruct via Ollama (or vLLM) on the lab GPU. The container has no outbound network; the
-model server runs on the same host. `StubLLM` lets the whole pipeline run with
-no model at all, for tests and for the skeleton.
+The model is Qwen2.5-14B-Instruct (4-bit GGUF) served by Ollama, `qwen2.5:14b`;
+`qwen2.5:7b` is the alternative for a machine without a GPU. The container has no
+outbound network; the model server runs inside it on loopback. `StubLLM` lets the
+whole pipeline run with no model at all, for tests and demos.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import time
 from typing import Protocol
 from urllib import request
+
+
+MODEL_ENV, TIMEOUT_ENV = "PHISHGATE_MODEL", "PHISHGATE_MODEL_TIMEOUT"
+
+
+def default_model() -> str:
+    """The model tag to ask for: PHISHGATE_MODEL if set, else the measured one (qwen2.5:14b)."""
+    return os.environ.get(MODEL_ENV) or "qwen2.5:14b"
+
+
+def default_timeout() -> int:
+    """Seconds to wait for one model answer: PHISHGATE_MODEL_TIMEOUT if it is a positive number, else 120.
+    A small model on a CPU can need longer; a call that times out twice ends as HOLD (model_unavailable)."""
+    try:
+        value = int(os.environ.get(TIMEOUT_ENV, ""))
+    except ValueError:
+        return 120
+    return value if value > 0 else 120
 
 
 class LLMClient(Protocol):
@@ -44,9 +64,10 @@ class OllamaClient:
     If it fails again the caller gets `ModelUnavailable`, and the pipeline holds the case.
     """
 
-    def __init__(self, model: str = "qwen2.5:14b", base_url: str = "http://127.0.0.1:11434", timeout: int = 120,
-                 retries: int = 1, retry_wait: float = 5.0):
-        self.model, self.base_url, self.timeout = model, base_url, timeout
+    def __init__(self, model: str | None = None, base_url: str = "http://127.0.0.1:11434",
+                 timeout: int | None = None, retries: int = 1, retry_wait: float = 5.0):
+        self.model, self.base_url = model or default_model(), base_url
+        self.timeout = timeout or default_timeout()
         self.retries, self.retry_wait = retries, retry_wait
 
     def complete(self, system: str, user: str) -> str:

@@ -57,10 +57,102 @@ def test_bom_check_passes_then_fails_on_any_change(tmp_path):
 
 def test_unfilled_bom_fails_closed(tmp_path):
     bom = _load("check_bom")
-    problems = bom.check_bom(ROOT / "bom.yaml", tmp_path / "models")     # the repository's own BOM, no weights here
+    # the repository's own BOM against a machine that holds no weights
+    problems = bom.check_bom(ROOT / "bom.yaml", tmp_path / "models", tmp_path / "no_store")
     assert problems and not any("passed" in p for p in problems)
     folder = _make_model(tmp_path, {"model.safetensors": b"w"})
     assert any("revision" in p for p in bom.check_bom(_bom(tmp_path, folder, revision="TBD"), tmp_path / "models"))
+
+
+def _ollama_store(tmp_path, blobs: dict[str, bytes]):
+    """A tiny Ollama model store for tiny:1b: blobs named after their SHA-256, and a manifest that lists them."""
+    import json
+    store = tmp_path / "ollama"
+    (store / "blobs").mkdir(parents=True)
+    digests = {}
+    for role, data in blobs.items():
+        digests[role] = hashlib.sha256(data).hexdigest()
+        (store / "blobs" / f"sha256-{digests[role]}").write_bytes(data)
+    manifest = json.dumps({"config": {"digest": f"sha256:{digests['config']}"},
+                           "layers": [{"digest": f"sha256:{d}"} for r, d in digests.items() if r != "config"]})
+    path = store / "manifests" / "registry.ollama.ai" / "library" / "tiny" / "1b"
+    path.parent.mkdir(parents=True)
+    path.write_text(manifest, encoding="utf-8")
+    return store, digests, path
+
+
+def _ollama_bom(tmp_path, digests, model_id):
+    lines = ["models:", "  - name: tiny:1b", "    store: ollama", f"    digest: {model_id}", "    files:"]
+    lines += [f"      - {{path: blobs/sha256-{d}, sha256: {d}}}" for d in digests.values()]
+    path = tmp_path / "bom.yaml"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def test_ollama_bom_check_passes_then_fails_on_any_change(tmp_path):
+    bom = _load("check_bom")
+    store, digests, manifest = _ollama_store(tmp_path, {"config": b"{}", "model": b"weights", "template": b"tpl"})
+    model_id = hashlib.sha256(manifest.read_bytes()).hexdigest()
+    path = _ollama_bom(tmp_path, digests, model_id)
+    check = lambda: bom.check_bom(path, tmp_path / "models", store)      # noqa: E731
+    assert check() == []
+    assert f"digest: {model_id}" in bom.record_ollama("tiny:1b", store)
+
+    weights = store / "blobs" / f"sha256-{digests['model']}"
+    weights.write_bytes(b"weights tampered")                             # same name, other bytes
+    assert any("does not match" in p for p in check())
+    weights.unlink()
+    assert any("missing" in p for p in check())
+    weights.write_bytes(b"weights")
+    assert check() == []
+
+    original = manifest.read_text(encoding="utf-8")
+    other = hashlib.sha256(b"another model").hexdigest()                 # the tag now points at other weights
+    manifest.write_text(original.replace(digests["model"], other), encoding="utf-8")
+    problems = check()
+    assert any("not recorded" in p for p in problems) and any("digest differs" in p for p in problems)
+    manifest.unlink()
+    assert any("no manifest" in p for p in check())
+    manifest.write_text(original, encoding="utf-8")
+
+    assert any("digest" in p for p in bom.check_bom(_ollama_bom(tmp_path, digests, "TBD"), tmp_path / "models", store))
+    assert any("no files recorded" in p for p in bom.check_bom(_ollama_bom(tmp_path, {}, model_id), tmp_path / "models", store))
+
+
+def test_bom_check_of_one_model_and_of_a_model_that_is_not_recorded(tmp_path):
+    bom = _load("check_bom")
+    store, digests, manifest = _ollama_store(tmp_path, {"config": b"{}", "model": b"weights"})
+    path = _ollama_bom(tmp_path, digests, hashlib.sha256(manifest.read_bytes()).hexdigest())
+    with path.open("a", encoding="utf-8") as f:          # a second entry that was never recorded
+        f.write("  - name: big:14b" + chr(10) + "    store: ollama" + chr(10) + "    digest: TBD" + chr(10) + "    files: []" + chr(10))
+    assert bom.check_bom(path, tmp_path / "models", store, only="tiny:1b") == []
+    assert bom.check_bom(path, tmp_path / "models", store, only="big:14b")
+    assert bom.check_bom(path, tmp_path / "models", store)                       # all models: the unfilled one fails
+    assert bom.check_bom(path, tmp_path / "models", store, only="other:1b") == ["other:1b: not in bom.yaml"]
+
+
+def test_model_and_timeout_come_from_the_environment(monkeypatch):
+    from phishgate.agents import OllamaClient, default_model
+    monkeypatch.delenv("PHISHGATE_MODEL", raising=False)
+    monkeypatch.delenv("PHISHGATE_MODEL_TIMEOUT", raising=False)
+    assert default_model() == "qwen2.5:14b"
+    assert (OllamaClient().model, OllamaClient().timeout) == ("qwen2.5:14b", 120)
+    monkeypatch.setenv("PHISHGATE_MODEL", "qwen2.5:7b")
+    monkeypatch.setenv("PHISHGATE_MODEL_TIMEOUT", "600")
+    assert (OllamaClient().model, OllamaClient().timeout) == ("qwen2.5:7b", 600)
+    assert OllamaClient(model="x:1b", timeout=5).model == "x:1b" and OllamaClient(model="x:1b", timeout=5).timeout == 5
+    for bad in ("0", "-3", "soon"):
+        monkeypatch.setenv("PHISHGATE_MODEL_TIMEOUT", bad)
+        assert OllamaClient().timeout == 120
+
+
+def test_container_start_compares_the_served_digest():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    start = _load("container_start")
+    recorded = {"tiny:1b": "a" * 64}
+    assert start.digest_problems(recorded, {"tiny:1b": "a" * 64, "other:1b": "c" * 64}) == []
+    assert any("another digest" in p for p in start.digest_problems(recorded, {"tiny:1b": "b" * 64}))
+    assert any("does not list" in p for p in start.digest_problems(recorded, {}))
 
 
 def test_corpus_is_reproducible_and_evaluation_runs(tmp_path):

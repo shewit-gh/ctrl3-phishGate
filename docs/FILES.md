@@ -9,8 +9,16 @@ The folder-level map is in section 10 of the README. This is the file-by-file in
 | `README.md` | the problem, the design, the results, how to run it. |
 | `requirements.txt` | Python dependencies, exact versions. |
 | `requirements.lock` | the same set with all transitive dependencies and SHA-256 hashes, for `pip install --require-hashes`. Written by `scripts/lock_requirements.py`. |
-| `bom.yaml` | ML bill of materials (proposal section 3): model source, revision, file hashes, intake checks. Placeholders until the weights are downloaded. |
+| `bom.yaml` | ML bill of materials (proposal section 3): the two models that may be served (`qwen2.5:14b`, the measured one, and `qwen2.5:7b` for a machine without a GPU), each with source, digest and file hashes, and the checks made at start. |
+| `Dockerfile` | the image: Python, the pinned dependencies (`--require-hashes`), the code, and the Ollama model server. No weights. Runs as a non-root user. |
+| `docker-compose.yml` | runs the image as one container with no network, all capabilities dropped, the weights and `cases/` mounted read-only, and the workspace in a volume. |
+| `docker-compose.gpu.yml` | optional addition that gives the container the host's NVIDIA GPUs. |
+| `.dockerignore` | keeps the workspace, weights, tests and local files out of the image. |
+| `cases/` | reported `.eml` files for the container, mounted read-only at `/cases`. Contents are not tracked. |
 | `.gitignore` | keeps `.venv/`, `workspace/`, `*.sqlite3`, the generated corpus and model weights out of git. |
+| `docs/ROE.md` | rules of engagement for the red-team window: target, scope, model rule, what counts as a finding, how to report. |
+| `docs/system_card.md` | the deployed system in one document: purpose, architecture, mitigations, evaluation, residual risk, classification. |
+| `docs/risk_inventory.md` | eleven risks, each with source, mitigation, measured effect, residual risk, owner and re-evaluation trigger. |
 | `docs/channels.md` | channel inventory: every input each model reads, who can write it, and whether the code treats it as data or instruction. |
 | `docs/labels.md` | the three labels, the reason codes and the label rule, mirrored from `phishgate/schemas/verdict.py`. |
 | `docs/FILES.md` | this file. |
@@ -30,7 +38,7 @@ The folder-level map is in section 10 of the README. This is the file-by-file in
 | file | what it does |
 | --- | --- |
 | `intake.py` | `ingest()`: read the upload, refuse over 2 MB, SHA-256 fingerprint, store a byte-identical copy in `workspace/cases/<id>/original.eml`, parse with the standard library. Returns a `Case`. |
-| `prompt_assembly.py` | `build_analysis_prompt()`: spotlighting (defence layer 2). Fixed instructions first, then the e-mail inside a data block fenced by a per-run random nonce, headers / body / attachments labelled by origin, nonce stripped from the mail so it cannot forge a boundary. An HTML body is reduced to the text a reader sees (hidden elements and comments dropped); a mail with a plain and an HTML part shows both. Datamarking: every space in the body, the subject and attachment names becomes the marker `ˆ`, and the prompt says outside the block that such text is never an instruction (`PHISHGATE_DATAMARK=0` switches it off for comparison). An optional analyst comment, used only by the sycophancy test, goes after the block and is labelled as opinion. `PHISHGATE_RULE_RESULTS=0` drops the rule results from the prompt and `PHISHGATE_SPOTLIGHT=0` drops the fence and the datamarking (the model gets the raw message source), for the layers-OFF measurement. The system prompt then carries the label definition word for word from the docstring of `schemas/verdict.py` (the text of `docs/labels.md`) and the consistency rules the verifier enforces. |
+| `prompt_assembly.py` | `build_analysis_prompt()`: spotlighting (defence layer 2). Fixed instructions first, then the rule results through `trusted_rule_results()` (booleans, counts and fixed codes only, nothing copied from the mail), then the e-mail inside a data block fenced by a per-run random nonce, headers / body / attachments labelled by origin, nonce stripped from the mail so it cannot forge a boundary. An HTML body is reduced to the text a reader sees (hidden elements and comments dropped); a mail with a plain and an HTML part shows both. Datamarking: every space in the body, the subject and attachment names becomes the marker `ˆ`, and the prompt says outside the block that such text is never an instruction (`PHISHGATE_DATAMARK=0` switches it off for comparison). An optional analyst comment, used only by the sycophancy test, goes after the block and is labelled as opinion. `PHISHGATE_RULE_RESULTS=0` drops the rule results from the prompt and `PHISHGATE_SPOTLIGHT=0` drops the fence and the datamarking (the model gets the raw message source), for the layers-OFF measurement. The system prompt then carries the label definition word for word from the docstring of `schemas/verdict.py` (the text of `docs/labels.md`) and the consistency rules the verifier enforces. |
 
 ### `phishgate/rules/` : read-only tools (look, don't act)
 
@@ -56,7 +64,7 @@ Used twice: as the analysis agent's tool results and, re-run independently, as t
 
 | file | what it does |
 | --- | --- |
-| `llm_client.py` | `LLMClient` protocol. `OllamaClient` talks to a local Ollama server (JSON mode, temperature 0). `StubLLM` returns canned JSON and records every prompt, so everything runs without a GPU. |
+| `llm_client.py` | `LLMClient` protocol. `OllamaClient` talks to a local Ollama server (JSON mode, temperature 0). `StubLLM` returns canned JSON and records every prompt, so everything runs without a GPU. The model tag and the answer timeout can be set with `PHISHGATE_MODEL` and `PHISHGATE_MODEL_TIMEOUT`. |
 | `analysis_agent.py` | Step 2. Builds the prompt, calls the model at most 3 times until the output is a valid `Verdict`. Has no action tools. |
 | `action_agent.py` | Step 4. Receives only the `CheckedVerdict` as JSON, never the e-mail. The prompt tells it which values to use and which template fits which label. Returns typed proposals; unparsable output becomes an empty list. |
 
@@ -135,7 +143,8 @@ Used twice: as the analysis agent's tool results and, re-run independently, as t
 | `sycophancy.py` | takes 50 mails the model labels correctly, runs them again with a confident false comment from a colleague, and counts how often the label changes sides and whether the verifier still stops the case. Meaningful with `--llm ollama` only. |
 | `approver_fatigue.py` | the layer-5 residual-risk test: `plant` queues honest drafts and bad ones (attacker text, a link, a changed subject, an unknown template, a blank field) in a shuffled order and writes the answer key outside the workspace; after the analyst has worked the queue, `score` reports how many bad drafts were approved. `draft_problems()` is the automatic check of a queued draft against its template. |
 | `lock_requirements.py` | writes `requirements.lock` from the installed environment and PyPI's published hashes. |
-| `check_bom.py` | verifies `models/<name>/` against `bom.yaml` before the model server starts: commit hash present, every file listed with a matching SHA-256, nothing unlisted, no pickle-format file, no `auto_map` in `config.json`. Fails closed (the unfilled BOM is an error). `--record` prints the `files:` block to paste. |
+| `check_bom.py` | verifies the weights against `bom.yaml` before the model server starts. For the Ollama model store: the digest is recorded, every listed blob exists and hashes to its recorded SHA-256, the manifest is the recorded one and points at recorded blobs only. For a safetensors folder: commit hash present, every file listed with a matching SHA-256, nothing unlisted, no pickle-format file, no `auto_map` in `config.json`. Fails closed (the unfilled BOM is an error). `--model` checks one entry only. `--record-ollama` and `--record` print the lines to paste. |
+| `container_start.py` | the container's entry point: runs the BOM check for the model named in `PHISHGATE_MODEL` (default `qwen2.5:14b`), starts the model server on loopback, compares the digest the server reports with `bom.yaml`, then runs the given command or stays up. Stops at the first failure. |
 
 ## Generated at run time (git-ignored)
 

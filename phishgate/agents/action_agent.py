@@ -6,12 +6,11 @@ The gate re-checks every proposal, so a wrong or manipulated proposal is
 refused there; this prompt only has to make correct proposals likely.
 
 Output format. The model server runs in JSON mode, which allows one JSON
-object and no bare list. So the prompt asks for {"actions": [...]}. The first
-run on qwen2.5:14b (21 Nov 2026) asked for a bare list instead: the model put
-all three actions into one object with the key "action" three times, the
-parser kept nothing, and 140 of 171 cases got no proposal. `parse_proposals`
-still reads that shape, a bare list and a single action object, and it checks
-each action on its own, so one malformed action no longer discards the rest.
+object and no bare list. So the prompt asks for {"actions": [...]}. A model
+that is asked for a bare list in JSON mode tends to put every action into one
+object with the key "action" repeated. `parse_proposals` reads that shape too,
+as well as a bare list and a single action object, and it checks each action
+on its own, so one malformed action does not discard the rest.
 """
 from __future__ import annotations
 

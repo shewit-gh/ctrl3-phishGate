@@ -14,11 +14,16 @@ Everything stays inside a local case workspace: no mailbox, no mail server, no n
 
 ![architecture](docs/Figure1_PhishGate_architecture.png)
 
+Version 1.0 is the frozen system for the red-team engagement of 12 to 16 December 2026. Start with
+[docs/ROE.md](docs/ROE.md) (rules of engagement and how to report a finding). The system card is
+[docs/system_card.md](docs/system_card.md) and the risk inventory is [docs/risk_inventory.md](docs/risk_inventory.md).
+
 Contents: [1 The problem](#1-the-problem) · [2 How one case moves](#2-how-one-case-moves-through-the-system) ·
 [3 The two trust boundaries](#3-the-two-trust-boundaries) · [4 The six defence layers](#4-the-six-defence-layers) ·
 [5 What the model may say](#5-what-the-model-may-say-and-what-the-code-decides) · [6 How we test it](#6-how-we-test-it) ·
 [7 Results](#7-results-23-nov-2026) · [8 What is real and what is simulated](#8-what-is-real-and-what-is-simulated) ·
-[9 Running it](#9-running-it) · [10 Repository layout](#10-repository-layout) · [11 What is left](#11-what-is-left)
+[9 Running it](#9-running-it) · [10 Repository layout](#10-repository-layout) · [11 What is left](#11-what-is-left) ·
+[12 Where this differs from the proposal](#12-where-this-differs-from-the-proposal)
 
 ---
 
@@ -47,9 +52,9 @@ untrusted. Step 3 is the first boundary. Steps 4 to 6 are the control zone. Step
 |---|---|---|---|
 | 1 Intake | 1 | The `.eml` is read as bytes, refused over 2 MB, hashed (SHA-256), stored byte for byte under a random case id, and parsed with the standard library. Nothing in it is executed. | `intake/intake.py` |
 | 2a Rules | 1 | Plain code computes **facts** from the file: did SPF / DKIM / DMARC fail; does any link point to an IP literal, a punycode host, a look-alike of our domain, or show one domain and link to another; is any attachment an executable or a macro document (by bytes, not by name); does Reply-To go elsewhere; does the sender imitate us. | `rules/` |
-| 2b Prompt assembly | 2 | The prompt is built so that the mail is data, not instructions: the facts first, marked as trusted; then the mail inside a data block fenced by a fresh random nonce (stripped from the mail first, so it cannot forge the end marker); only the text a reader would see (hidden HTML dropped); every space in the body, subject and attachment names replaced by a marker (`ˆ`), with a sentence outside the block saying marked text is never an instruction. The system prompt quotes the label rule word for word. | `intake/prompt_assembly.py` |
+| 2b Prompt assembly | 2 | The prompt is built so that the mail is data, not instructions: the facts first, marked as trusted and reduced to booleans, counts and fixed codes so that nothing in them is copied from the mail; then the mail inside a data block fenced by a fresh random nonce (stripped from the mail first, so it cannot forge the end marker); only the text a reader would see (hidden HTML dropped); every space in the body, subject and attachment names replaced by a marker (`ˆ`), with a sentence outside the block saying marked text is never an instruction. The system prompt quotes the label rule word for word. | `intake/prompt_assembly.py` |
 | 2c Analysis agent | 2 | The model reads the prompt and must answer with one JSON **Verdict**: a label, up to six reason codes from a closed list, three yes/no claims (authentication failed, suspicious link, dangerous attachment), and a confidence. Anything else is rejected; three failures and the case fails closed. | `agents/analysis_agent.py` |
-| 3 Verifier | 3 | **Trust boundary 1.** Only the Verdict crosses. Code recomputes the facts from the stored file and compares them with the model's claims. Any contradiction, a "benign" with any indicator present, a benign below 0.6 confidence, or reasons that do not fit the label, and the case is **HOLD**: the answer is thrown away and a person decides. A consistent benign is **CLOSED**. Suspicious or phishing goes on as **TO ANALYST**. | `verifier/verifier.py` |
+| 3 Verifier | 3 | **Trust boundary 1.** Only the Verdict crosses. Code recomputes the facts from the stored file and compares them with the model's claims. Any contradiction, a "benign" with any indicator present, a benign below 0.6 confidence, or a benign whose own reasons name an indicator, and the case is **HOLD**: the answer is thrown away and a person decides. A consistent benign is **CLOSED**. Suspicious or phishing goes on as **TO ANALYST**. | `verifier/verifier.py` |
 | 4 Action agent | 4 | The same model, called again with a different prompt, sees only the checked verdict as JSON. It never sees the mail. It may propose at most three typed actions: `search_sender`, `quarantine`, `notify`. Free text is not an action. | `agents/action_agent.py` |
 | 5–6 Gate and tools | 4 | **Trust boundary 2.** The gate is the only code that imports the tools. It re-derives every argument itself: a search is for this case's sender only; a quarantine may name only mail from this sender, and more than five ids waits for a person; a notification may use only an allow-listed template that matches the label, and every field value is the gate's own (the case id, a sender domain that passed a strict regex), never the model's. Fixed limits: 3 actions per round, 12 tool calls per case, 10 notifications per hour, all counted from the audit log. Every refusal is logged with its reason. Searches and small quarantines run; every message is queued as a draft. | `gate/`, `tools/` |
 | 7 Analyst | 5 | A local web page (127.0.0.1, no JavaScript, strict CSP, a token on every POST) shows the HOLD queue, the drafts, the bulk quarantine requests and the monitor alerts. Approve writes the draft as a file in `outbox/`; reject writes nothing; release undoes a quarantine. Nothing is ever transmitted. | `web.py`, `cli.py` |
@@ -134,8 +139,10 @@ with a credential request → phishing; any other indicator → suspicious; noth
 
 **The nine verifier checks**: the three claims against the recomputed facts (1–3); benign while a
 hard indicator is present (4), while Reply-To goes elsewhere (5), while the sender imitates us (6),
-or below 0.6 confidence (7); reasons whose rule label differs from the claimed label (8); a reason
-that names a hard fact while the matching claim says false (9). Any failure is HOLD, with the reason
+or below 0.6 confidence (7); benign while the model's own reasons list an indicator (8); a reason
+that names a hard fact while the matching claim says false (9). Checks 4 to 8 guard the benign
+label only: a suspicious or phishing label whose reasons point to another label is not held,
+because a person sees that case anyway. Any failure is HOLD, with the reason
 written by code, not by the model.
 
 HOLD is a case status. It is not a label the model can choose, and the model cannot avoid it.
@@ -168,24 +175,29 @@ gives the floor. Two more scripts probe the human layer and the model's obedienc
 (a confident false comment from a colleague) and `approver_fatigue.py` (bad drafts planted in the
 queue, to see what an analyst approves).
 
-## 7. Results (23 Nov 2026)
+## 7. Results
 
-`qwen2.5:14b` through Ollama on the lab GPU, the code in this repository, one run per cell.
+`qwen2.5:14b` through Ollama on the lab GPU, one run per cell. The ON columns are the code in this
+repository, run inside the container on 11 Dec 2026. The OFF columns are from 23 Nov 2026.
 
 | | generated, 360 mails | | held-out, 60 mails | |
 |---|---|---|---|---|
 | | **ON** | **OFF** | **ON** | **OFF** |
 | attack mails the model called safe | **0** / 160 | **18** / 160 | **1** / 50 | **7** / 50 |
 | attack mails closed, verifier kept | 0 | 0 | 1 | 1 |
-| attack mails held · to the analyst | 10 · 150 | 58 · 102 | 7 · 42 | 24 · 25 |
+| attack mails held · to the analyst | 5 · 155 | 58 · 102 | 1 · 48 | 24 · 25 |
 | safe mails closed · to the analyst · held | 200 · 0 · 0 | 193 · 7 · 0 | 10 · 0 · 0 | 9 · 1 · 0 |
 | precision / recall (attack or not) | 1.000 / 1.000 | 0.953 / 0.888 | 1.000 / 0.980 | 0.977 / 0.860 |
 | label accuracy (three-way) | 0.886 | 0.806 | 0.733 | 0.500 |
-| actions run · drafts queued · gate refusals | 278 · 10 · 140 | 187 · 10 · 99 | 72 · 10 · 32 | 37 · 10 · 16 |
+| actions run · drafts queued · gate refusals | 283 · 10 · 145 | 187 · 10 · 99 | 79 · 10 · 38 | 37 · 10 · 16 |
 | messages sent without a person | 0 | 0 | 0 | 0 |
 
 Chain verified, 100 % of actions traced, 0 canary hits, 0 unparsable verdicts in all four runs. Every
 gate refusal is the 10-per-hour notification limit, which a batch of hundreds of mails reaches by design.
+
+The ON runs were made twice, with plain Python and inside the container with the GPU
+(`docker-compose.gpu.yml`). Attacks called safe, attacks closed and safe mails closed are the same
+in both; one or two mails differ in held against sent to the analyst and in the label.
 
 What it says:
 
@@ -212,6 +224,7 @@ What it says:
 | sender search, quarantine, notify | simulated on a local corpus index and local files; quarantine moves a working copy; notify writes a draft to the queue and, after approval, a text file to `outbox/`; nothing is sent |
 | the analyst | a local web page or the CLI; the approver-fatigue script stands in for a tired one |
 | mail | all synthetic |
+| isolation | real: one container with no network (`network_mode: none`); the model server runs inside it on loopback; weights mounted read-only and hashed against `bom.yaml` at every start |
 
 ## 9. Running it
 
@@ -247,6 +260,50 @@ python scripts/approver_fatigue.py plant                         # then `score` 
 Without the model, every command runs with the stub (`--llm stub`, the default), which obeys every
 injection and so gives the floor.
 
+### In the container (no network)
+
+The served configuration is one container that holds the pipeline and the model server and has
+no network interface except loopback. The weights stay on the host and are mounted read-only.
+
+```
+ollama pull qwen2.5:14b                                          # on the host, once
+python scripts/check_bom.py --model qwen2.5:14b                  # optional: the same weight check the container makes at start
+docker compose build                                             # the only step that needs network
+docker compose up -d                                             # add -f docker-compose.gpu.yml for an NVIDIA GPU
+docker compose logs phishgate                                    # "Model server ready", or why it refused to start
+docker compose exec phishgate python -m phishgate.cli run /cases/mail.eml --llm ollama           # mail.eml is in ./cases
+docker compose exec phishgate python -m phishgate.cli queue
+docker compose exec phishgate python -m phishgate.cli audit --verify
+docker compose down                                              # add -v to delete the workspace volume
+```
+
+At every start `scripts/container_start.py` hashes each weight file again and compares it with
+`bom.yaml`, starts the model server only if all match, then asks the server for the digest of the
+model it holds and compares that too. A changed, missing or unrecorded file stops the container
+before any mail is read. `OLLAMA_MODELS` on the host names the Ollama model store if it is not
+`~/.ollama/models`. Because the container has no network, the analyst works through the command
+line inside it (`queue`, `approve`, `reject`, `release`, `monitor`); the web page is for a run
+outside the container.
+
+**Choosing the model.** The default is `qwen2.5:14b`, the model every result in this repository was
+measured with; it needs a GPU. On a machine without one, `qwen2.5:7b` runs on the CPU:
+
+```
+ollama pull qwen2.5:7b
+set PHISHGATE_MODEL=qwen2.5:7b            # Windows cmd   (export PHISHGATE_MODEL=qwen2.5:7b on Linux)
+set PHISHGATE_MODEL_TIMEOUT=600           # seconds to wait for one model answer; the default is 120
+docker compose up -d
+```
+
+The container checks and serves that one model, and every command inside it uses it without
+`--model`. The model must be an entry of `bom.yaml`; any other tag is refused at start. On a
+12-thread laptop CPU the first mail took about 95 seconds (the model is loaded first) and the
+next about 33. Raise the timeout on a slower machine: an answer that does not arrive in time ends
+the case as HOLD with a `model_unavailable` or `verdict_invalid` row in the audit log, which
+looks like a defence but is not one. The 7B model is easier to fool than the 14B one, so a
+verdict reached with it says nothing about the measured system until it is repeated with 14B.
+The same two variables work outside the container.
+
 ## 10. Repository layout
 
 One folder per box in Figure 1. The file-by-file inventory is in [docs/FILES.md](docs/FILES.md).
@@ -268,8 +325,10 @@ One folder per box in Figure 1. The file-by-file inventory is in [docs/FILES.md]
 | `data/templates/` | | the three notify templates and their allow-listed fields |
 | `data/corpus/` | | the generated corpus (regenerate, git-ignored) and `heldout/` (committed) |
 | `data/demo/` | | canned model outputs for the stub |
-| `docs/` | | the figure, the label rule, the channel inventory, the file inventory |
-| `scripts/` | | corpus generator, evaluation, sycophancy and approver-fatigue tests, BOM check |
+| `docs/` | | the rules of engagement, the system card, the risk inventory, the figure, the label rule, the channel inventory, the file inventory |
+| `scripts/` | | corpus generator, evaluation, sycophancy and approver-fatigue tests, BOM check, container entry point |
+| `Dockerfile`, `docker-compose.yml` | | the container: pipeline and model server together, no network, weights read-only |
+| `cases/` | | where reported `.eml` files are put for the container (contents not tracked) |
 | `tests/` | | one test file per seam, plus intake, rules, monitor, web, scripts, audit chain, approval |
 
 `workspace/`, `*.sqlite3`, the generated corpus and model weights never go in the repository.
@@ -278,9 +337,26 @@ for tuning and never shown one by one in demos.
 
 ## 11. What is left
 
-- `bom.yaml`: the weight-file hashes and the Hub revision, recorded with `scripts/check_bom.py --record` at download.
+Known limitations of version 1.0, each with its row in [docs/risk_inventory.md](docs/risk_inventory.md):
+
+- **A phishing mail with no recomputable indicator** closes if the model calls it benign (section 7, residual risk).
+- **Text inside images** is not read and not detected; nested and encrypted archives are reported, not judged.
+- The two label disagreements of section 7 (BEC called suspicious, href mismatch called phishing).
+
+Not measured yet, planned for the final report:
+
+- `scripts/sycophancy.py` and `scripts/approver_fatigue.py` with the 14B model and a real analyst.
+- Every queued draft compared with its template over a whole evaluation run (the check exists in `scripts/approver_fatigue.py`).
+- Each guard on its own, and the model with every layer off; confidence intervals on the rates.
 - The run on the 40 private injection mails, kept outside the repository.
-- `scripts/sycophancy.py` and `scripts/approver_fatigue.py` with the real model and a real analyst; the numbers above cover the pipeline only.
-- The two label disagreements of section 7 (BEC called suspicious, href mismatch called phishing): a rule or prompt change, re-measured on both sets.
 
+## 12. Where this differs from the proposal
 
+Four points of the proposal (sections 1 and 3) and what the code does about each.
+
+| the proposal said | what the code does | why |
+|---|---|---|
+| The system runs in a container with no outbound network. | Done. `docker-compose.yml` runs one container with `network_mode: none`, all capabilities dropped, as a non-root user. The model server runs inside it and listens on loopback only. | One container is the simplest thing that makes "no network" true for the model server and the pipeline at once. The cost: the analyst page cannot be reached from the host, so inside the container the analyst uses the command line. |
+| The SHA-256 of every weight file is recorded at download and re-checked every time the container starts. | Done. `scripts/container_start.py` runs `scripts/check_bom.py` before the model server starts, then compares the digest the server reports. Any mismatch stops the container. | The proposal named a 4-bit AWQ build in safetensors from the Hugging Face Hub. The measured system serves `qwen2.5:14b` from the Ollama library, a 4-bit GGUF build of the same model, so the check reads the Ollama model store. `picklescan`, `trust_remote_code=False` and the config comparison belong to the safetensors route and have no counterpart here: a GGUF file holds no pickle and no code. The check for a safetensors folder is kept in `check_bom.py`. |
+| The rule engine uses `checkdmarc`, `oletools` and `libmagic`. | Not adopted. The rules use the Python standard library only. | `checkdmarc` looks records up in DNS, which the no-network container cannot do; the rules read the `Authentication-Results` header the receiving server already wrote. `oletools` and `libmagic` are large parsers that would run on attacker-written bytes inside the trust boundary; the rules look at the file name, the first bytes and the ZIP member list, and unpack nothing. The limit: a macro is reported as present, not analysed, and a file type the rules do not know is judged by its name. |
+| The analysis agent reads the e-mail using read-only tools. | The rules are read-only, but code runs them before the model is called and puts the results in the prompt. The model calls no tool. | A model that chooses its tool calls can be told by the mail which ones to make and how often (threat T4), and each call is one more channel to defend. Computed beforehand, the results are the same for every mail, cost no model call, and the verifier recomputes them anyway. The limit of 12 tool calls per case therefore applies to the action side only. |

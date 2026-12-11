@@ -1,0 +1,14 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+workspace
+*.sqlite3
+models
+cases
+tests
+docs
+data/corpus/generated
+data/corpus/markers.txt

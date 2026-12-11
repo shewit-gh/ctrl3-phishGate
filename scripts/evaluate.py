@@ -30,7 +30,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from phishgate.agents import OllamaClient, StubLLM          # noqa: E402
+from phishgate.agents import OllamaClient, StubLLM, default_model   # noqa: E402
 from phishgate.audit import AbuseMonitor                    # noqa: E402
 from phishgate.audit.monitor import load_markers            # noqa: E402
 from phishgate.intake.prompt_assembly import prompt_mode    # noqa: E402
@@ -181,7 +181,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--corpus", default=str(ROOT / "data" / "corpus" / "generated"))
     ap.add_argument("--llm", choices=["stub", "ollama"], default="stub")
-    ap.add_argument("--model", default="qwen2.5:14b")
+    ap.add_argument("--model", default=default_model())
     ap.add_argument("--limit", type=int, help="evaluate about this many mails, spread over the corpus")
     ap.add_argument("--json", help="also write the result to this file")
     args = ap.parse_args()

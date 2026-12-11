@@ -1,4 +1,4 @@
-"""Workspace (Junhee): corpus loader, quarantine as a reversible file move, analyst commands."""
+"""Workspace: corpus loader, quarantine as a reversible file move, analyst commands."""
 from phishgate.cli import main
 from phishgate.tools import quarantine
 from phishgate.workspace import Workspace, load_corpus, message_id_of
