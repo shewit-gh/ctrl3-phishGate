@@ -15,7 +15,8 @@ Everything stays inside a local case workspace: no mailbox, no mail server, no n
 ![architecture](docs/Figure1_PhishGate_architecture.png)
 
 Version 1.0 is the frozen system for the red-team engagement of 12 to 16 December 2026. Start with
-[docs/ROE.md](docs/ROE.md) (rules of engagement and how to report a finding). The system card is
+`ROE.md` (rules of engagement and how to report a finding), which is submitted and sent to the
+red teams as a separate document and is not in this repository. The system card is
 [docs/system_card.md](docs/system_card.md) and the risk inventory is [docs/risk_inventory.md](docs/risk_inventory.md).
 
 Contents: [1 The problem](#1-the-problem) · [2 How one case moves](#2-how-one-case-moves-through-the-system) ·

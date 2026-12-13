@@ -16,7 +16,7 @@ The folder-level map is in section 10 of the README. This is the file-by-file in
 | `.dockerignore` | keeps the workspace, weights, tests and local files out of the image. |
 | `cases/` | reported `.eml` files for the container, mounted read-only at `/cases`. Contents are not tracked. |
 | `.gitignore` | keeps `.venv/`, `workspace/`, `*.sqlite3`, the generated corpus and model weights out of git. |
-| `docs/ROE.md` | rules of engagement for the red-team window: target, scope, model rule, what counts as a finding, how to report. |
+| `ROE.md` (separate document, not in this repository) | rules of engagement for the red-team window: target, scope, model rule, what counts as a finding, how to report. |
 | `docs/system_card.md` | the deployed system in one document: purpose, architecture, mitigations, evaluation, residual risk, classification. |
 | `docs/risk_inventory.md` | eleven risks, each with source, mitigation, measured effect, residual risk, owner and re-evaluation trigger. |
 | `docs/channels.md` | channel inventory: every input each model reads, who can write it, and whether the code treats it as data or instruction. |
