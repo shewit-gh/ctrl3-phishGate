@@ -50,6 +50,7 @@ class AuditLog:
     def append(self, event: str, case_id: str | None, payload: dict) -> int:
         ts = time.time()
         payload_json = json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
+        payload_json = payload_json.encode("utf-8", "backslashreplace").decode("utf-8")   # a row must always be storable
         prev = self._last_hash()
         h = _row_hash(ts, event, case_id, payload_json, prev)
         cur = self.db.execute("INSERT INTO audit (ts, event, case_id, payload, prev_hash, row_hash) VALUES (?,?,?,?,?,?)",

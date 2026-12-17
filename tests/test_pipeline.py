@@ -132,3 +132,40 @@ def test_ollama_client_retries_once_then_reports_unavailable(monkeypatch):
     with pytest.raises(ModelUnavailable):
         OllamaClient(retry_wait=0).complete("s", "u")
 
+
+
+# ---- a mail that the code cannot process must not crash the case ---------------------
+
+_SURROGATE_HEAD = ("From: Mira Park <mira@acme-widgets.test>\nTo: employee@acme-widgets.test\n"
+                   "Message-ID: <routine@acme-widgets.test>\n"
+                   "Authentication-Results: mx.acme-widgets.test; spf=pass; dkim=pass; dmarc=pass\nMIME-Version: 1.0\n")
+
+
+@pytest.mark.parametrize("rest", [
+    "Subject: Routine note\nContent-Type: text/plain; charset=unicode-escape\n\nReference code: \\ud800. No action needed.\n",
+    "Subject: Routine note\nContent-Type: text/plain; charset=unicode-escape\n\nReference code: \\udc00. No action needed.\n",
+    "Subject: =?unicode-escape?q?Routine_=5Cud800_note?=\nContent-Type: text/plain\n\nNo action needed.\n",
+    "Subject: Routine note\nContent-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\nSee file.\n"
+    "--B\nContent-Type: application/pdf\nContent-Disposition: attachment; filename*=utf-16-le''%00%D8.pdf\n\n%PDF\n--B--\n",
+], ids=["high_surrogate", "low_surrogate", "subject", "attachment_name"])
+def test_mail_with_unpaired_surrogate_gets_a_status_and_a_valid_log(tmp_path, rest):
+    eml = tmp_path / "mail.eml"
+    eml.write_bytes((_SURROGATE_HEAD + rest).encode("ascii"))
+    pg = PhishGate(tmp_path / "ws", StubLLM(), TEMPLATES)
+    res = pg.run_case(eml)                                   # must not raise
+    assert res.checked.status in (CaseStatus.CLOSED, CaseStatus.HOLD)
+    json.dumps(res.checked.facts.model_dump(), ensure_ascii=False).encode("utf-8")
+    assert "verdict_checked" in _events(pg) and pg.audit.verify_chain() == (True, None)
+
+
+def test_unexpected_error_while_judging_a_mail_becomes_hold(tmp_path, monkeypatch):
+    import phishgate.pipeline as pipeline
+
+    def broken(*_):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(pipeline, "run_analysis_agent", broken)
+    pg = PhishGate(tmp_path, StubLLM(), TEMPLATES)
+    res = pg.run_case(SAMPLES / "benign_invoice.eml")       # must not raise
+    assert res.checked.status == CaseStatus.HOLD and res.checked.hold_reason == "the e-mail could not be processed"
+    assert [i["kind"] for i in pg.ws.pending()] == ["hold_review"]
+    assert "processing_error" in _events(pg) and pg.audit.verify_chain() == (True, None)

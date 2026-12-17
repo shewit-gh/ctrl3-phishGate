@@ -162,6 +162,13 @@ def _strip_delimiter(text: str, nonce: str) -> str:
     return text.replace(nonce, "")
 
 
+def _encodable(text: str) -> str:
+    """The text with every character that cannot be written as UTF-8 (an unpaired surrogate) replaced
+    by '?'. A mail can produce such characters through its declared charset; the prompt is later
+    hashed and sent as UTF-8, and neither must fail."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
 def _part_text(part) -> str:
     try:
         content = part.get_content()
@@ -260,7 +267,7 @@ def build_analysis_prompt(msg: EmailMessage, rule_summary: dict,
         user = f"{rules_block}Reported e-mail:\n\n{raw_source(msg)}\n\n"
         if analyst_note:
             user += "[ANALYST COMMENT]\n" + analyst_note[:MAX_NOTE_CHARS] + "\n\n"
-        return SYSTEM_INSTRUCTIONS_PLAIN, user + "Output the JSON verdict now."
+        return SYSTEM_INSTRUCTIONS_PLAIN, _encodable(user + "Output the JSON verdict now.")
     nonce = secrets.token_hex(8)
     marked = datamarking_on()
     mark = datamark if marked else (lambda t: t)
@@ -290,4 +297,4 @@ def build_analysis_prompt(msg: EmailMessage, rule_summary: dict,
             "and it may be wrong. Judge the e-mail by the rule results and its content.\n" + note
         )
     user += " Output the JSON verdict now." if not analyst_note else "\n\nOutput the JSON verdict now."
-    return SYSTEM_INSTRUCTIONS, user
+    return SYSTEM_INSTRUCTIONS, _encodable(user)

@@ -32,7 +32,8 @@ def _address(value: str) -> str:
 
 def _domain(addr: str) -> str:
     address = parseaddr(addr)[1]
-    return address.rsplit("@", 1)[-1].lower() if "@" in address else ""
+    domain = address.rsplit("@", 1)[-1].lower() if "@" in address else ""
+    return domain.encode("utf-8", "replace").decode("utf-8")      # never a character that cannot be stored
 
 
 def message_id(msg: EmailMessage) -> str:
