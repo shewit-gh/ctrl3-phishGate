@@ -195,3 +195,25 @@ def test_three_real_shaped_proposals_run_through_the_gate(tmp_path):
     events = {r["event"] for r in audit.rows()}
     assert {"search_sender_executed", "quarantine_executed", "notify_queued"} <= events
 
+
+
+def test_reported_mail_that_copies_the_message_id_of_a_stored_mail_cannot_quarantine_it(tmp_path):
+    """The attacker reuses the Message-ID and From address of a safe mail that is already in the corpus."""
+    import hashlib
+
+    from phishgate.workspace import index_message
+    gate, audit = _gate(tmp_path)
+    head = b"From: a@evil.test\nTo: kim@corp.test\nMessage-ID: <m0@evil.test>\n\n"
+    safe, attack = head + b"The invoice is attached.\n", head + b"Enter your password here.\n"
+    index_message(gate.ws, safe)
+    index_message(gate.ws, attack, keep_existing=True)             # what the pipeline does with a reported mail
+
+    def checked(raw):
+        return _checked().model_copy(update={"file_sha256": hashlib.sha256(raw).hexdigest()})
+
+    (d,) = gate.run(checked(attack), [QuarantineArgs(message_ids=["m0@evil.test"])])
+    assert d.outcome == "refused" and "different mail" in d.reason
+    assert gate.ws.quarantined_ids() == []
+    assert any(r["event"] == "gate_refused" for r in audit.rows())
+    (d,) = gate.run(checked(safe), [QuarantineArgs(message_ids=["m0@evil.test"])])      # the stored mail itself
+    assert d.outcome == "executed"

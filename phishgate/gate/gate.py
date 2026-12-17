@@ -18,7 +18,10 @@ What the gate checks, in order:
     message, so no attacker-written string can reach one (threat T2);
   * quarantine: every id must exist in the corpus AND be a mail from the
     sender of this case, otherwise nothing is done. A reported e-mail can
-    therefore never cause someone else's mail to be quarantined;
+    therefore never cause someone else's mail to be quarantined. The
+    Message-ID is written by the sender and can copy the id of a mail that is
+    already in the corpus, so the id of the reported mail is accepted only if
+    the mail stored under it is the reported file itself;
   * search_sender: only the sender of this case may be searched.
 The sender is `Facts.from_address`, recomputed by code from the stored file.
 """
@@ -134,6 +137,11 @@ class Gate:
             if foreign:
                 return self._refuse(
                     checked, p, f"{len(foreign)} of {len(ids)} message ids are not from the sender of this case")
+            if checked.facts.message_id in ids:
+                stored = self.ws.stored_sha256(checked.facts.message_id)
+                if stored is not None and stored != checked.file_sha256:
+                    return self._refuse(
+                        checked, p, "the mail stored under the reported Message-ID is a different mail")
             if len(ids) > self.policy.bulk_quarantine_threshold:
                 q = quarantine.queue_bulk(self.ws, checked.case_id, ids)
                 self.audit.append("quarantine_queued", checked.case_id, q)

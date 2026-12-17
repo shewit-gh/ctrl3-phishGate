@@ -91,6 +91,14 @@ class Workspace:
         """File name for a message's working copy. A hash, never the id itself."""
         return hashlib.sha256(message_id.encode("utf-8")).hexdigest()[:24] + ".eml"
 
+    def stored_sha256(self, message_id: str) -> str | None:
+        """SHA-256 of the working copy held under this id (in corpus/ or quarantine/), or None."""
+        for folder in (self.corpus_dir, self.quarantine_dir):
+            path = folder / self.file_key(message_id)
+            if path.exists():
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+        return None
+
     def set_quarantine(self, message_ids: list[str], flag: bool, case_id: str) -> list[str]:
         """Set or clear the flag and move the working copy between corpus/ and quarantine/.
 
