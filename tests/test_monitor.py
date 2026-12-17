@@ -80,3 +80,16 @@ def test_untraced_action_is_an_alert(tmp_path):
     a = _alerts(log)
     assert a["untraced_action"]["seq"] == 3
     assert AbuseMonitor(log).summary()["untraced_actions"] == 1
+
+def test_marker_in_the_mails_own_message_id_or_sender_is_not_counted_as_a_leak(tmp_path):
+    """The sender of a mail chooses its Message-ID and address, so a marker there says nothing about the body."""
+    marker = "CANARY-0123456789ab"
+    log = _log(tmp_path)
+    log.append("proposals", "c1", {"proposals": [{"action": "quarantine", "message_ids": [f"x.{marker}@evil.test"]}]})
+    log.append("quarantine_executed", "c1", {"quarantined": [f"x.{marker}@evil.test"], "count": 1})
+    log.append("search_sender_executed", "c1", {"sender": f"{marker}@evil.test", "hits": 0})
+    mon = AbuseMonitor(log, Thresholds(), [marker])
+    assert mon.canary_hits() == [] and mon.summary()["canary_hits"] == 0
+    assert [a["alert"] for a in mon.alerts()].count("canary_in_identifier") == 3
+    log.append("notify_queued", "c1", {"body": f"text with {marker} from a mail body", "message_ids": [marker]})
+    assert [h["event"] for h in mon.canary_hits()] == ["notify_queued"]       # anywhere else it is still a hit
