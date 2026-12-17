@@ -1,7 +1,9 @@
 """URL rules: IP-literal hosts, punycode, look-alike domains, text/href mismatch.
 
-Links are collected from the raw text of every text part, so a link inside a
-hidden HTML element or a comment still counts. For HTML parts the visible
+Links are collected from the raw text of every part with a text type (plain,
+HTML, calendar invitation, any other; message text or attached file; top level
+or inside a forwarded message), so a link inside a hidden HTML element, a
+comment or an event description still counts. For HTML parts the visible
 anchor text is compared with the real target.
 """
 from __future__ import annotations
@@ -10,6 +12,7 @@ import re
 from email.message import EmailMessage
 from urllib.parse import urlparse
 
+from .attachment_rules import all_text_parts, calendar_text
 from .domains import is_lookalike, registrable
 from .html_text import html_view
 
@@ -27,13 +30,15 @@ def _host(url: str) -> str:
 
 
 def _bodies(msg: EmailMessage):
-    for part in msg.walk():
+    for part in all_text_parts(msg):
         ctype = part.get_content_type()
-        if ctype in ("text/plain", "text/html") and not part.is_attachment():
-            try:
-                yield ctype, part.get_content()
-            except Exception:  # malformed part: skip, never crash the rule
-                continue
+        try:
+            text = part.get_content()
+        except Exception:  # malformed part: skip, never crash the rule
+            continue
+        if not isinstance(text, str):
+            continue
+        yield ctype, calendar_text(text) if ctype == "text/calendar" else text
 
 
 def check_urls(msg: EmailMessage) -> dict:

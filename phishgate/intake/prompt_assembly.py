@@ -8,7 +8,9 @@ the e-mail is stripped so the e-mail cannot forge a block boundary.
 An HTML body is reduced to the text a reader would see (rules/html_text.py):
 comments, scripts and CSS-hidden elements are dropped before the model reads it.
 If the mail has both a plain and an HTML part, the model reads both, because
-the reader's mail client shows the HTML one.
+the reader's mail client shows the HTML one. The text of forwarded messages,
+of nested parts and of calendar invitations follows, because the reader can
+open those too.
 
 Datamarking: in the body, the subject and the attachment names every run of
 spaces is replaced by one marker character (U+02C6). The prompt says, outside
@@ -48,7 +50,7 @@ import re
 import secrets
 from email.message import EmailMessage
 
-from ..rules.attachment_rules import attachment_parts, text_parts
+from ..rules.attachment_rules import attachment_parts, calendar_text, text_parts
 from ..rules.html_text import html_view
 from ..schemas.verdict import Label, ReasonCode
 
@@ -176,7 +178,34 @@ def _part_text(part) -> str:
         return ""
     if not isinstance(content, str):
         return ""
-    return html_view(content).text if part.get_content_type() == "text/html" else content.strip()
+    ctype = part.get_content_type()
+    if ctype == "text/html":
+        return html_view(content).text
+    if ctype == "text/calendar":
+        return _calendar_view(content)
+    return content.strip()
+
+
+# The properties of a calendar event that a person reads in the invitation.
+_CALENDAR_SHOWN = ("SUMMARY", "DESCRIPTION", "LOCATION", "COMMENT", "CONTACT", "ORGANIZER", "ATTENDEE",
+                   "URL", "ATTACH", "X-ALT-DESC")
+_CALENDAR_LINE = re.compile(r"^([A-Za-z0-9-]+)[;:]")
+
+
+def _calendar_view(content: str) -> str:
+    """The readable lines of a calendar invitation: title, description, place, people, links."""
+    lines = []
+    for line in calendar_text(content).splitlines():
+        m = _CALENDAR_LINE.match(line)
+        if not m or m.group(1).upper() not in _CALENDAR_SHOWN:
+            continue
+        name, value = m.group(1).upper(), line.split(":", 1)[1] if ":" in line else ""
+        value = value.replace("\\n", "\n").replace("\\N", "\n").replace("\\,", ",").replace("\\;", ";")
+        if name == "X-ALT-DESC":                # an HTML copy of the description
+            value = html_view(value).text
+        if value.strip():
+            lines.append(f"{name}: {value.strip()}")
+    return "\n".join(lines)
 
 
 def visible_body(msg: EmailMessage) -> str:
@@ -201,7 +230,9 @@ def visible_body(msg: EmailMessage) -> str:
         text = _part_text(part)
         if text and text not in parts:
             parts.append(text)
-            body += f"\n\n(text of a forwarded message or nested part)\n{text}"
+            label = ("calendar invitation" if part.get_content_type() == "text/calendar"
+                     else "text of a forwarded message or nested part")
+            body += f"\n\n({label})\n{text}"
     return body.strip()
 
 

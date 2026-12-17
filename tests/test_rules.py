@@ -326,3 +326,39 @@ def test_member_is_found_when_the_list_at_the_end_of_the_zip_is_cut_off_or_disag
     assert inspect_bytes("files.zip", cut) == ["archive_member"]
     renamed = data[:data.index(b"PK\x01\x02")] + data[data.index(b"PK\x01\x02"):].replace(b"run.exe", b"run.txt")
     assert inspect_bytes("files.zip", renamed) == ["archive_member"]
+
+
+# ---- text the reader sees outside the plain and HTML body ------------------------
+
+_AUTH_OK = ("From: Scheduling <schedule@acme-widgets.test>\nSubject: Meeting confirmation\n"
+            "Authentication-Results: mx.acme-widgets.test; spf=pass; dkim=pass; dmarc=pass\nMIME-Version: 1.0\n")
+_EVENT = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nSUMMARY:Meeting confirmation\r\n"
+          "DESCRIPTION:Enter your work password at http://192.0.\r\n 2.24/login to confirm.\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+
+
+def _raw(text):
+    return email.message_from_bytes(text.encode(), policy=policy.default)
+
+
+@pytest.mark.parametrize("rest", [
+    "Content-Type: text/calendar; charset=utf-8\n\n" + _EVENT,                                  # the whole mail
+    "Content-Type: multipart/alternative; boundary=B\n\n--B\nContent-Type: text/plain\n\nSee the invitation.\n"
+    "--B\nContent-Type: text/calendar; method=REQUEST\n\n" + _EVENT + "--B--\n",                # the usual invitation
+    "Content-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\nSee the invitation.\n"
+    "--B\nContent-Type: text/calendar; name=invite.ics\nContent-Disposition: attachment; filename=invite.ics\n\n"
+    + _EVENT + "--B--\n",                                                                       # sent as a file
+], ids=["calendar_only", "alternative", "ics_file"])
+def test_link_and_text_in_a_calendar_invitation_are_seen(rest):
+    msg = _raw(_AUTH_OK + rest)
+    out = check_urls(msg)
+    assert out["suspicious_links"] is True and out["flagged"][0]["url"] == "http://192.0.2.24/login"
+    assert "Enter your work password" in visible_body(msg)
+    assert verify("c", "sha", msg, _benign()).status == CaseStatus.HOLD
+
+
+def test_link_in_other_text_types_and_in_attached_text_files_is_seen():
+    for ctype, extra in (("text/enriched", ""), ("text/x-vcard", ""),
+                         ("text/html", "Content-Disposition: attachment; filename=form.html\n")):
+        msg = _raw(_AUTH_OK + "Content-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\nHello.\n"
+                   f"--B\nContent-Type: {ctype}\n{extra}\nLog in at http://192.0.2.24/login\n--B--\n")
+        assert check_urls(msg)["suspicious_links"] is True, ctype

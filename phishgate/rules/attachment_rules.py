@@ -28,6 +28,7 @@ import binascii
 import email
 import io
 import quopri
+import re
 import struct
 import zipfile
 from email import policy
@@ -42,7 +43,6 @@ MAX_INSPECT_BYTES = 20 * 1024 * 1024      # larger attachments are judged by nam
 MAX_NESTING = 32                          # containers (multipart, mail in a mail) are followed this deep
 NESTING_LIMIT = "nesting_limit"
 
-_BODY_TYPES = ("text/plain", "text/html")
 
 _MZ = b"MZ"
 _LNK = b"\x4c\x00\x00\x00\x01\x14\x02\x00"
@@ -146,7 +146,9 @@ def _encoded_message(part):
     return _parse(raw)
 
 
-def _walk(part, depth: int, attachments: list, texts: list) -> None:
+def _walk(part, depth: int, attachments: list, texts: list, all_text: list | None = None) -> None:
+    if all_text is None:
+        all_text = []
     if depth > MAX_NESTING:
         attachments.append(Attachment("", part.get_content_type(), b"", (NESTING_LIMIT,)))
         return
@@ -157,14 +159,18 @@ def _walk(part, depth: int, attachments: list, texts: list) -> None:
             attachments.append(Attachment(name, ctype, b""))
             decoded = _encoded_message(part)
             if decoded is not None:
-                _walk(decoded, depth + 1, attachments, texts)
+                _walk(decoded, depth + 1, attachments, texts, all_text)
                 return
         for sub in part.get_payload():
-            _walk(sub, depth + 1, attachments, texts)
+            _walk(sub, depth + 1, attachments, texts, all_text)
         return
-    if ctype in _BODY_TYPES and not name and not part.is_attachment():
-        texts.append(part)                                # message text, not a file
-        return
+    if part.get_content_maintype() == "text":
+        all_text.append(part)
+        inline = not name and not part.is_attachment()
+        if inline or ctype == "text/calendar":            # a mail client shows an invitation however it is attached
+            texts.append(part)
+        if inline:                                        # message text, not a file
+            return
     data = _payload(part)
     attachments.append(Attachment(name, ctype, data))
     if name.lower().endswith(".eml") and data:            # a mail attached as an ordinary file
@@ -173,7 +179,7 @@ def _walk(part, depth: int, attachments: list, texts: list) -> None:
             return
         inner = _parse(data)
         if inner is not None:
-            _walk(inner, depth + 1, attachments, texts)
+            _walk(inner, depth + 1, attachments, texts, all_text)
 
 
 def attachment_parts(msg: EmailMessage) -> list[Attachment]:
@@ -187,10 +193,27 @@ def attachment_parts(msg: EmailMessage) -> list[Attachment]:
 
 
 def text_parts(msg: EmailMessage) -> list:
-    """Every plain or HTML text part that is message text, at any depth, in order."""
+    """Every text part the mail client shows to the reader, at any depth, in order: message text
+    of any text type (plain, HTML, calendar, ...) and calendar invitations sent as a file."""
     texts: list = []
     _walk(msg, 0, [], texts)
     return texts
+
+
+def all_text_parts(msg: EmailMessage) -> list:
+    """Every part with a text type, shown or attached, at any depth. The URL rule reads all of them."""
+    all_text: list = []
+    _walk(msg, 0, [], [], all_text)
+    return all_text
+
+
+_FOLD = re.compile(r"\r?\n[ \t]")
+
+
+def calendar_text(content: str) -> str:
+    """A calendar part with its folded lines joined (a long line is continued on the next one
+    after a space, which would otherwise cut a link or a sentence in two)."""
+    return _FOLD.sub("", content)
 
 
 # Reported to the analyst but not enough on its own to call the file dangerous.
