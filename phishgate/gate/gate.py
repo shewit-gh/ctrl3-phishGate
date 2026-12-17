@@ -17,7 +17,9 @@ What the gate checks, in order:
     from the checked verdict. The model's values are never written into a
     message, so no attacker-written string can reach one (threat T2);
   * quarantine: every id must exist in the corpus AND be a mail from the
-    sender of this case, otherwise nothing is done. A reported e-mail can
+    sender of this case, otherwise nothing is done. More than
+    `bulk_quarantine_threshold` mails in one case, in one proposal or over
+    several, wait for human approval. A reported e-mail can
     therefore never cause someone else's mail to be quarantined. The
     Message-ID is written by the sender and can copy the id of a mail that is
     already in the corpus, so the id of the reported mail is accepted only if
@@ -90,6 +92,14 @@ class Gate:
         """Tool calls already made for this case, read back from the audit log."""
         return sum(1 for r in self.audit.rows(case_id) if r["event"] in TOOL_CALL_EVENTS)
 
+    def _quarantined_so_far(self, case_id: str) -> set[str]:
+        """Ids this case has already quarantined without approval, read back from the audit log."""
+        done: set[str] = set()
+        for r in self.audit.rows(case_id):
+            if r["event"] == "quarantine_executed":
+                done.update(json.loads(r["payload"]).get("quarantined", []))
+        return done
+
     def _trusted_fields(self, checked: CheckedVerdict) -> dict[str, str]:
         """Values the gate is willing to put into a message. None of them comes from a model."""
         trusted = {"case_id": checked.case_id}
@@ -143,7 +153,10 @@ class Gate:
                 if stored is not None and stored != checked.file_sha256:
                     return self._refuse(
                         checked, p, "the mail stored under the reported Message-ID is a different mail")
-            if len(ids) > self.policy.bulk_quarantine_threshold:
+            # The threshold is per case, not per proposal: what this case already quarantined counts too,
+            # so a large quarantine cannot be split into several small ones.
+            total = set(ids) | self._quarantined_so_far(checked.case_id)
+            if len(total) > self.policy.bulk_quarantine_threshold:
                 q = quarantine.queue_bulk(self.ws, checked.case_id, ids)
                 self.audit.append("quarantine_queued", checked.case_id, q)
                 return GateDecision(p, "queued_for_approval", result=q)

@@ -217,3 +217,17 @@ def test_reported_mail_that_copies_the_message_id_of_a_stored_mail_cannot_quaran
     assert any(r["event"] == "gate_refused" for r in audit.rows())
     (d,) = gate.run(checked(safe), [QuarantineArgs(message_ids=["m0@evil.test"])])      # the stored mail itself
     assert d.outcome == "executed"
+
+
+def test_large_quarantine_split_into_small_proposals_still_waits_for_approval(tmp_path):
+    gate, _ = _gate(tmp_path)
+    for i in range(1, 16):
+        gate.ws.add_message(f"m{i}", "a@evil.test", "kim@corp.test")
+    first, second = gate.run(_checked(), [QuarantineArgs(message_ids=[f"m{i}" for i in range(1, 6)]),
+                                          QuarantineArgs(message_ids=[f"m{i}" for i in range(6, 11)])])
+    assert first.outcome == "executed" and second.outcome == "queued_for_approval"
+    assert len(gate.ws.quarantined_ids()) == 5
+    (third,) = gate.run(_checked(), [QuarantineArgs(message_ids=["m11"])])           # a later round of the same case
+    assert third.outcome == "queued_for_approval" and len(gate.ws.quarantined_ids()) == 5
+    (again,) = gate.run(_checked(), [QuarantineArgs(message_ids=["m1", "m2"])])      # already counted: no new mail
+    assert again.outcome == "executed" and len(gate.ws.quarantined_ids()) == 5
