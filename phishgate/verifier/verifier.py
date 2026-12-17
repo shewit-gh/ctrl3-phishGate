@@ -7,7 +7,7 @@ Rules (proposal sections 1 and 4):
   * a benign label with a soft indicator (Reply-To on another domain, sender
     domain imitating ours), with confidence under MIN_BENIGN_CONFIDENCE, or on
     a mail that shows an image and has almost no text (nothing reads the text
-    inside an image) -> HOLD.
+    inside an image), or on a mail longer than the part the model was given -> HOLD.
     Only benign is checked this way: closing a case is the one outcome nobody
     looks at again, so it is the one that must not be talked into.
   * suspicious / phishing -> to_analyst ; benign and consistent -> closed
@@ -17,6 +17,7 @@ do not match the headers must become HOLD.
 """
 from __future__ import annotations
 
+from ..intake.prompt_assembly import body_cut_off
 from ..rules.attachment_rules import image_without_text
 from ..rules.facts import compute_facts
 from ..schemas.verdict import CaseStatus, CheckedVerdict, Facts, Label, ReasonCode, Verdict, label_from_reasons
@@ -66,6 +67,8 @@ def verify(case_id: str, file_sha256: str, msg, verdict: Verdict) -> CheckedVerd
     problems = _contradictions(verdict, facts)
     if verdict.label == Label.BENIGN and image_without_text(msg):
         problems.append("label benign but the message is an image with almost no text, which cannot be read")
+    if verdict.label == Label.BENIGN and body_cut_off(msg):
+        problems.append("label benign but the text is longer than the part the model was given")
     if problems:
         status, reason = CaseStatus.HOLD, "; ".join(problems)
     elif verdict.label == Label.BENIGN:

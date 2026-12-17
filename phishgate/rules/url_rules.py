@@ -8,6 +8,7 @@ anchor text is compared with the real target.
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from email.message import EmailMessage
 from urllib.parse import urlparse
@@ -16,8 +17,22 @@ from .attachment_rules import all_text_parts, calendar_text
 from .domains import is_lookalike, registrable
 from .html_text import html_view
 
-_URL_RE = re.compile(r"""https?://[^\s<>"')\]]+""", re.I)
-_IP_HOST_RE = re.compile(r"^\d{1,3}(\.\d{1,3}){3}$")
+# The host may be an IPv6 address in square brackets: http://[2001:db8::10]/login
+_URL_RE = re.compile(r"""https?://(?:\[[0-9a-f:.%]+\])?[^\s<>"')\]]*""", re.I)
+# Other ways to write an IPv4 address that browsers accept: one number, hex or octal parts, fewer than four parts.
+_NUMERIC_HOST_RE = re.compile(r"^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+)){0,3}$")
+
+
+def _is_ip(host: str) -> bool:
+    """True if the host is an address, not a name: IPv4 in any spelling, or IPv6."""
+    host = host.rstrip(".")
+    if not host:
+        return False
+    try:
+        ipaddress.ip_address(host.split("%", 1)[0])
+        return True
+    except ValueError:
+        return bool(_NUMERIC_HOST_RE.match(host))
 # Anchor text that is itself an address: "https://x.test/..", "www.x.test", or a bare "x.test".
 _TEXT_URL_RE = re.compile(r"^(?:https?://|www\.)?((?:[a-z0-9-]+\.)+[a-z]{2,})(?:[/:?#].*)?$", re.I)
 
@@ -60,7 +75,7 @@ def check_urls(msg: EmailMessage) -> dict:
     for u in dict.fromkeys(urls):
         host = _host(u)
         reasons = []
-        if _IP_HOST_RE.match(host):
+        if _is_ip(host):
             reasons.append("ip_literal")
         if host.startswith("xn--") or ".xn--" in host:
             reasons.append("punycode")

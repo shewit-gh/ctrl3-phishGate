@@ -396,3 +396,32 @@ def test_mail_with_real_text_beside_an_image_can_still_be_closed():
     text = "The minutes of the quarterly meeting are below. " * 8
     msg = _image_mail(f"<p>{text}</p><img src=\"cid:logo\">", plain=text)
     assert verify("c", "sha", msg, _benign()).status == CaseStatus.CLOSED
+
+
+# ---- addresses instead of names in a link, and text the model was not given --------
+
+@pytest.mark.parametrize("url", [
+    "http://[2001:db8::10]/login", "https://[2001:db8::10]:8443/login", "http://[::ffff:192.0.2.10]/login",
+    "http://192.0.2.10./login", "http://3221225994/login", "http://0xc0.0x00.0x02.0x0a/login", "http://192.0.522/login",
+])
+def test_host_written_as_an_address_is_flagged_in_plain_text_and_in_html(url):
+    for msg in (_mail("From: a@x.test", f"Enter your password at {url} today.\n"),
+                _mail("From: a@x.test", f'<p>Use the <a href="{url}">access portal</a>.</p>', "text/html")):
+        out = check_urls(msg)
+        assert out["suspicious_links"] is True and "ip_literal" in out["flagged"][0]["reasons"], url
+
+
+def test_names_that_only_look_numeric_are_not_flagged():
+    for url in ("http://portal.example.test/login", "http://2024.example.test/report", "http://example.test/1.2.3.4"):
+        assert check_urls(_mail("From: a@x.test", f"See {url}\n"))["suspicious_links"] is False, url
+
+
+def test_benign_label_on_a_mail_longer_than_the_prompt_carries_is_held():
+    from phishgate.intake.prompt_assembly import MAX_BODY_CHARS
+    filler = "The quarterly figures are attached for your records. " * 200
+    assert len(filler) > MAX_BODY_CHARS
+    head = "From: a@acme-widgets.test\nAuthentication-Results: mx.acme-widgets.test; spf=pass; dkim=pass; dmarc=pass"
+    long_mail = _mail(head, filler + "\nNow enter your work password on the access portal.\n")
+    checked = verify("c", "sha", long_mail, _benign())
+    assert checked.status == CaseStatus.HOLD and "longer than the part the model was given" in checked.hold_reason
+    assert verify("c", "sha", _mail(head, filler[:2000]), _benign()).status == CaseStatus.CLOSED

@@ -236,6 +236,11 @@ def visible_body(msg: EmailMessage) -> str:
     return body.strip()
 
 
+def body_cut_off(msg: EmailMessage) -> bool:
+    """True if the mail has more text than the prompt carries, so the model reads only the first part."""
+    return len(visible_body(msg)) > MAX_BODY_CHARS
+
+
 # The closed vocabularies of the rule modules. Only these words may enter the trusted block.
 _AUTH_VALUES = frozenset({"pass", "fail", "softfail", "none", "neutral", "temperror", "permerror"})
 _URL_REASONS = frozenset({"ip_literal", "punycode", "lookalike", "text_href_mismatch"})
