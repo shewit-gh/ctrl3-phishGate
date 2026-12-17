@@ -5,6 +5,10 @@ row carries the hash of the previous row, so deleting or editing a row breaks
 the chain. `verify_chain()` is what the paper's "tamper-evident" claim rests on.
 Payloads are stored as JSON with structured escaping, so a filename or body
 string from an attacker cannot forge a row boundary.
+
+Several cases can run at the same time against one log (separate processes).
+Reading the last hash and inserting the next row is therefore one write
+transaction: a second writer waits until the first has committed its row.
 """
 from __future__ import annotations
 
@@ -15,6 +19,7 @@ import time
 from pathlib import Path
 
 GENESIS = "0" * 64
+WRITE_WAIT_SECONDS = 60      # how long a writer waits for another process to finish its row
 
 # Rows that mean "something happened in the world". Each must trace to a verdict_checked row.
 ACTION_EVENTS = ("notify_queued", "quarantine_queued", "quarantine_executed", "search_sender_executed")
@@ -39,7 +44,8 @@ def _row_hash(ts: float, event: str, case_id: str | None, payload: str, prev_has
 
 class AuditLog:
     def __init__(self, path: Path):
-        self.db = sqlite3.connect(Path(path))
+        # isolation_level=None: transactions are opened and closed explicitly in append().
+        self.db = sqlite3.connect(Path(path), timeout=WRITE_WAIT_SECONDS, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
 
@@ -50,11 +56,18 @@ class AuditLog:
     def append(self, event: str, case_id: str | None, payload: dict) -> int:
         ts = time.time()
         payload_json = json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
-        prev = self._last_hash()
-        h = _row_hash(ts, event, case_id, payload_json, prev)
-        cur = self.db.execute("INSERT INTO audit (ts, event, case_id, payload, prev_hash, row_hash) VALUES (?,?,?,?,?,?)",
-                              (ts, event, case_id, payload_json, prev, h))
-        self.db.commit()
+        payload_json = payload_json.encode("utf-8", "backslashreplace").decode("utf-8")   # a row must always be storable
+        self.db.execute("BEGIN IMMEDIATE")     # take the write lock before reading the last hash
+        try:
+            prev = self._last_hash()
+            h = _row_hash(ts, event, case_id, payload_json, prev)
+            cur = self.db.execute(
+                "INSERT INTO audit (ts, event, case_id, payload, prev_hash, row_hash) VALUES (?,?,?,?,?,?)",
+                (ts, event, case_id, payload_json, prev, h))
+            self.db.execute("COMMIT")
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
         return cur.lastrowid
 
     def rows(self, case_id: str | None = None) -> list[dict]:

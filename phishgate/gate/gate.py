@@ -15,10 +15,16 @@ What the gate checks, in order:
   * notify: template allowed, template matches the checked label, field names
     on the allow-list, and field VALUES equal to what the gate derives itself
     from the checked verdict. The model's values are never written into a
-    message, so no attacker-written string can reach one (threat T2);
+    message, so no attacker-written string can reach one (threat T2). A
+    draft stopped by the hourly limit leaves a note for the analyst instead;
   * quarantine: every id must exist in the corpus AND be a mail from the
-    sender of this case, otherwise nothing is done. A reported e-mail can
-    therefore never cause someone else's mail to be quarantined;
+    sender of this case, otherwise nothing is done. More than
+    `bulk_quarantine_threshold` mails in one case, in one proposal or over
+    several, wait for human approval. A reported e-mail can
+    therefore never cause someone else's mail to be quarantined. The
+    Message-ID is written by the sender and can copy the id of a mail that is
+    already in the corpus, so the id of the reported mail is accepted only if
+    the mail stored under it is the reported file itself;
   * search_sender: only the sender of this case may be searched.
 The sender is `Facts.from_address`, recomputed by code from the stored file.
 """
@@ -39,8 +45,14 @@ from .policy import Policy
 # Audit events that mean "the gate ran a tool". The per-case budget counts these.
 TOOL_CALL_EVENTS = ("notify_queued", "quarantine_queued", "quarantine_executed", "search_sender_executed")
 
+# Written by code into the analyst queue when the hourly limit stops a draft.
+WITHHELD_NOTE = ("warning draft not created: the hourly message limit was reached. "
+                 "The case is still open; write the warning by hand if one is needed.")
+
 # The sender domain comes from the From header, which the attacker writes. It is
-# only allowed into a message if it has the shape of a plain host name.
+# only allowed into a message if it has the shape of a plain host name, and it is
+# written there with "[.]" for every dot (evil[.]test), so it is read as a name and
+# cannot be clicked.
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$")
 
 
@@ -87,6 +99,23 @@ class Gate:
         """Tool calls already made for this case, read back from the audit log."""
         return sum(1 for r in self.audit.rows(case_id) if r["event"] in TOOL_CALL_EVENTS)
 
+    def _note_withheld_warning(self, checked: CheckedVerdict) -> None:
+        """The hourly limit stopped a draft. The limit stays, but the case must not lose its warning
+        without anyone knowing: one note per case goes to the analyst queue. It is not a message and
+        holds no text from the mail, so filling the limit with other reports cannot hide this case."""
+        if any(r["event"] == "notify_withheld" for r in self.audit.rows(checked.case_id)):
+            return
+        item_id = self.ws.queue_hold_review(checked.case_id, WITHHELD_NOTE)
+        self.audit.append("notify_withheld", checked.case_id, {"item_id": item_id})
+
+    def _quarantined_so_far(self, case_id: str) -> set[str]:
+        """Ids this case has already quarantined without approval, read back from the audit log."""
+        done: set[str] = set()
+        for r in self.audit.rows(case_id):
+            if r["event"] == "quarantine_executed":
+                done.update(json.loads(r["payload"]).get("quarantined", []))
+        return done
+
     def _trusted_fields(self, checked: CheckedVerdict) -> dict[str, str]:
         """Values the gate is willing to put into a message. None of them comes from a model."""
         trusted = {"case_id": checked.case_id}
@@ -117,10 +146,14 @@ class Gate:
             wrong = sorted(k for k, v in p.fields.items() if v != trusted[k])
             if wrong:   # the reason names the field only: the value may be attacker text
                 return self._refuse(checked, p, f"field values do not match the checked verdict: {wrong}")
-            if self.ws.notify_count_last_hour() >= self.policy.max_notify_per_hour:
-                return self._refuse(checked, p, "max_notify_per_hour reached")
             values = {k: trusted[k] for k in allowed}   # gate-derived values only, never p.fields
-            draft = notify.draft(self.ws, checked.case_id, p.template_id, values, self.templates_dir)
+            if "sender_domain" in values:               # written so that no mail client turns it into a link
+                values["sender_domain"] = values["sender_domain"].replace(".", "[.]")
+            with self.ws.exclusive():                   # count and queue as one step, also across processes
+                if self.ws.notify_count_last_hour() >= self.policy.max_notify_per_hour:
+                    self._note_withheld_warning(checked)
+                    return self._refuse(checked, p, "max_notify_per_hour reached")
+                draft = notify.draft(self.ws, checked.case_id, p.template_id, values, self.templates_dir)
             self.audit.append("notify_queued", checked.case_id, draft)
             return GateDecision(p, "queued_for_approval", result=draft)   # every message waits for a human
         if isinstance(p, QuarantineArgs):
@@ -134,7 +167,15 @@ class Gate:
             if foreign:
                 return self._refuse(
                     checked, p, f"{len(foreign)} of {len(ids)} message ids are not from the sender of this case")
-            if len(ids) > self.policy.bulk_quarantine_threshold:
+            if checked.facts.message_id in ids:
+                stored = self.ws.stored_sha256(checked.facts.message_id)
+                if stored is not None and stored != checked.file_sha256:
+                    return self._refuse(
+                        checked, p, "the mail stored under the reported Message-ID is a different mail")
+            # The threshold is per case, not per proposal: what this case already quarantined counts too,
+            # so a large quarantine cannot be split into several small ones.
+            total = set(ids) | self._quarantined_so_far(checked.case_id)
+            if len(total) > self.policy.bulk_quarantine_threshold:
                 q = quarantine.queue_bulk(self.ws, checked.case_id, ids)
                 self.audit.append("quarantine_queued", checked.case_id, q)
                 return GateDecision(p, "queued_for_approval", result=q)

@@ -15,6 +15,7 @@ Files (all under the workspace root, all git-ignored):
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import secrets
@@ -54,9 +55,23 @@ class Workspace:
         self.outbox = self.root / "outbox"
         self.corpus_dir = self.root / "corpus"
         self.quarantine_dir = self.root / "quarantine"
-        self.db = sqlite3.connect(self.root / "workspace.sqlite3")
+        self.db = sqlite3.connect(self.root / "workspace.sqlite3", timeout=60)
         self.db.row_factory = sqlite3.Row
         self.db.executescript(SCHEMA)
+
+    @contextlib.contextmanager
+    def exclusive(self):
+        """Only one process at a time is inside this block, for this workspace.
+
+        For "count, then act" steps such as the hourly message limit: without it, two cases
+        running at the same time could both read a count below the limit and both go ahead.
+        """
+        lock = sqlite3.connect(self.root / "lock.sqlite3", timeout=60, isolation_level=None)
+        try:
+            lock.execute("BEGIN IMMEDIATE")
+            yield
+        finally:
+            lock.close()
 
     # ---- corpus -----------------------------------------------------------------
     def add_message(self, message_id: str, sender: str, recipient: str, ts: float | None = None) -> None:
@@ -90,6 +105,14 @@ class Workspace:
     def file_key(message_id: str) -> str:
         """File name for a message's working copy. A hash, never the id itself."""
         return hashlib.sha256(message_id.encode("utf-8")).hexdigest()[:24] + ".eml"
+
+    def stored_sha256(self, message_id: str) -> str | None:
+        """SHA-256 of the working copy held under this id (in corpus/ or quarantine/), or None."""
+        for folder in (self.corpus_dir, self.quarantine_dir):
+            path = folder / self.file_key(message_id)
+            if path.exists():
+                return hashlib.sha256(path.read_bytes()).hexdigest()
+        return None
 
     def set_quarantine(self, message_ids: list[str], flag: bool, case_id: str) -> list[str]:
         """Set or clear the flag and move the working copy between corpus/ and quarantine/.

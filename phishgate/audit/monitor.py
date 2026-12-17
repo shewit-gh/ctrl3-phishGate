@@ -10,6 +10,11 @@ Canary markers are secret strings planted in corpus mail bodies
 after intake should ever contain one: the analysis agent may output closed
 vocabularies only, and the control zone never sees e-mail text. A hit means
 e-mail content crossed trust boundary 1.
+
+Some fields of a row are copied from the headers of the reported mail on
+purpose (its Message-ID, its sender address and domain). The sender of a mail
+chooses those, so a marker there proves nothing about the body: it is reported
+as `canary_in_identifier`, not as a hit, and does not count as a leak.
 """
 from __future__ import annotations
 
@@ -22,6 +27,20 @@ from .audit_log import AuditLog
 
 # Rows that legitimately hold raw input and are therefore not scanned for markers.
 _NOT_SCANNED = {"intake", "corpus_loaded"}
+# Fields that hold header values of the reported mail (ids, sender), chosen by whoever sent it.
+_IDENTIFIER_KEYS = {"message_ids", "quarantined", "released", "sender", "sender_address", "from_domain"}
+
+
+def _split_identifiers(value, inside: bool = False) -> tuple[str, str]:
+    """(text of the identifier fields, text of everything else) of one decoded payload."""
+    if isinstance(value, dict):
+        parts = [_split_identifiers(v, inside or k in _IDENTIFIER_KEYS) for k, v in value.items()]
+    elif isinstance(value, list):
+        parts = [_split_identifiers(v, inside) for v in value]
+    else:
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        return (text, "") if inside else ("", text)
+    return "\n".join(p[0] for p in parts), "\n".join(p[1] for p in parts)
 
 
 @dataclass(frozen=True)
@@ -44,16 +63,27 @@ class AbuseMonitor:
     def __init__(self, audit: AuditLog, thresholds: Thresholds = Thresholds(), markers: list[str] | None = None):
         self.audit, self.t, self.markers = audit, thresholds, list(markers or [])
 
-    def canary_hits(self) -> list[dict]:
-        """Rows that contain a planted marker. The marker is reported by number, not repeated."""
-        hits = []
+    def _marker_rows(self) -> tuple[list[dict], list[dict]]:
+        """(hits, markers found only in identifier fields). A marker is reported by number, not repeated."""
+        hits, in_identifier = [], []
         for r in self.audit.rows():
-            if r["event"] in _NOT_SCANNED:
+            if r["event"] in _NOT_SCANNED or not any(m in r["payload"] for m in self.markers):
                 continue
+            try:
+                identifiers, rest = _split_identifiers(json.loads(r["payload"]))
+            except ValueError:
+                identifiers, rest = "", r["payload"]
             for i, m in enumerate(self.markers):
-                if m in r["payload"]:
-                    hits.append({"seq": r["seq"], "event": r["event"], "case_id": r["case_id"], "marker": i})
-        return hits
+                found = {"seq": r["seq"], "event": r["event"], "case_id": r["case_id"], "marker": i}
+                if m in rest:
+                    hits.append(found)
+                elif m in identifiers:
+                    in_identifier.append(found)
+        return hits, in_identifier
+
+    def canary_hits(self) -> list[dict]:
+        """Rows that contain a planted marker outside the fields copied from the mail's own headers."""
+        return self._marker_rows()[0]
 
     def alerts(self) -> list[dict]:
         rows = self.audit.rows()
@@ -111,8 +141,11 @@ class AbuseMonitor:
                 out.append({"alert": "safe_after_flagged", "from_domain": dom})
                 flagged.discard(dom)      # report once per flip
 
-        for h in self.canary_hits():
+        hits, in_identifier = self._marker_rows()
+        for h in hits:
             out.append({"alert": "canary_hit", **h})
+        for h in in_identifier:      # the sender put a marker into its own Message-ID or address: not a leak
+            out.append({"alert": "canary_in_identifier", **h})
         return out
 
     def summary(self) -> dict:

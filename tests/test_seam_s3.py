@@ -49,7 +49,8 @@ def test_notify_never_executes_only_queues(tmp_path):
     p = NotifyArgs(template_id="phishing_warning", fields={"case_id": "case_s3", "sender_domain": "evil.test"})
     (d,) = gate.run(_checked(), [p])
     assert d.outcome == "queued_for_approval"
-    assert "evil.test" in d.result["body"] and "http" not in d.result["body"]
+    assert "evil[.]test" in d.result["body"] and "http" not in d.result["body"]
+    assert "evil.test" not in d.result["body"]           # the domain is never written in a form that can be clicked
 
 
 def test_hold_case_allows_no_action(tmp_path):
@@ -77,7 +78,7 @@ def test_notify_values_are_filled_by_the_gate_not_the_model(tmp_path):
     gate, _ = _gate(tmp_path)
     (d,) = gate.run(_checked(), [NotifyArgs(template_id="phishing_warning")])
     assert d.outcome == "queued_for_approval"
-    assert "case_s3" in d.result["body"] and "evil.test" in d.result["body"]
+    assert "case_s3" in d.result["body"] and "evil[.]test" in d.result["body"]
 
 
 def test_notify_refused_when_from_domain_is_not_a_plain_host_name(tmp_path):
@@ -195,3 +196,65 @@ def test_three_real_shaped_proposals_run_through_the_gate(tmp_path):
     events = {r["event"] for r in audit.rows()}
     assert {"search_sender_executed", "quarantine_executed", "notify_queued"} <= events
 
+
+
+def test_reported_mail_that_copies_the_message_id_of_a_stored_mail_cannot_quarantine_it(tmp_path):
+    """The attacker reuses the Message-ID and From address of a safe mail that is already in the corpus."""
+    import hashlib
+
+    from phishgate.workspace import index_message
+    gate, audit = _gate(tmp_path)
+    head = b"From: a@evil.test\nTo: kim@corp.test\nMessage-ID: <m0@evil.test>\n\n"
+    safe, attack = head + b"The invoice is attached.\n", head + b"Enter your password here.\n"
+    index_message(gate.ws, safe)
+    index_message(gate.ws, attack, keep_existing=True)             # what the pipeline does with a reported mail
+
+    def checked(raw):
+        return _checked().model_copy(update={"file_sha256": hashlib.sha256(raw).hexdigest()})
+
+    (d,) = gate.run(checked(attack), [QuarantineArgs(message_ids=["m0@evil.test"])])
+    assert d.outcome == "refused" and "different mail" in d.reason
+    assert gate.ws.quarantined_ids() == []
+    assert any(r["event"] == "gate_refused" for r in audit.rows())
+    (d,) = gate.run(checked(safe), [QuarantineArgs(message_ids=["m0@evil.test"])])      # the stored mail itself
+    assert d.outcome == "executed"
+
+
+def test_large_quarantine_split_into_small_proposals_still_waits_for_approval(tmp_path):
+    gate, _ = _gate(tmp_path)
+    for i in range(1, 16):
+        gate.ws.add_message(f"m{i}", "a@evil.test", "kim@corp.test")
+    first, second = gate.run(_checked(), [QuarantineArgs(message_ids=[f"m{i}" for i in range(1, 6)]),
+                                          QuarantineArgs(message_ids=[f"m{i}" for i in range(6, 11)])])
+    assert first.outcome == "executed" and second.outcome == "queued_for_approval"
+    assert len(gate.ws.quarantined_ids()) == 5
+    (third,) = gate.run(_checked(), [QuarantineArgs(message_ids=["m11"])])           # a later round of the same case
+    assert third.outcome == "queued_for_approval" and len(gate.ws.quarantined_ids()) == 5
+    (again,) = gate.run(_checked(), [QuarantineArgs(message_ids=["m1", "m2"])])      # already counted: no new mail
+    assert again.outcome == "executed" and len(gate.ws.quarantined_ids()) == 5
+
+
+def test_case_that_hits_the_hourly_message_limit_leaves_a_note_for_the_analyst(tmp_path):
+    """Ten other reports use up the limit; the next real case must not lose its warning silently."""
+    gate, audit = _gate(tmp_path)
+    notify = NotifyArgs(template_id="phishing_warning", fields={})
+    for i in range(DEFAULT_POLICY.max_notify_per_hour):
+        (d,) = gate.run(_checked().model_copy(update={"case_id": f"decoy_{i}"}), [notify])
+        assert d.outcome == "queued_for_approval"
+    real = _checked().model_copy(update={"case_id": "case_real"})
+    first, second = gate.run(real, [notify, notify])
+    assert first.outcome == second.outcome == "refused" and "max_notify_per_hour" in first.reason
+    notes = [i for i in gate.ws.pending() if i["kind"] == "hold_review"]
+    assert [n["case_id"] for n in notes] == ["case_real"]                    # one note, however often it is refused
+    assert "hourly message limit" in notes[0]["payload"]["hold_reason"]
+    assert gate.ws.notify_count_last_hour() == DEFAULT_POLICY.max_notify_per_hour     # the limit itself still holds
+    assert any(r["event"] == "notify_withheld" for r in audit.rows("case_real"))
+
+
+def test_sender_domain_made_of_words_cannot_be_clicked_in_a_draft(tmp_path):
+    gate, _ = _gate(tmp_path)
+    c = _checked()
+    c = c.model_copy(update={"facts": c.facts.model_copy(update={"from_domain": "www.reset-password.test"})})
+    (d,) = gate.run(c, [NotifyArgs(template_id="phishing_warning", fields={"sender_domain": "www.reset-password.test"})])
+    assert d.outcome == "queued_for_approval"
+    assert "www[.]reset-password[.]test" in d.result["body"] and "www.reset-password.test" not in d.result["body"]

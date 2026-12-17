@@ -14,7 +14,7 @@ from .audit import AuditLog
 from .gate import DEFAULT_POLICY, Gate, GateDecision, Policy
 from .intake import ingest
 from .rules import compute_facts
-from .schemas import CaseStatus, CheckedVerdict, Label, Verdict
+from .schemas import CaseStatus, CheckedVerdict, Facts, Label, Verdict
 from .verifier import verify
 from .workspace import Workspace, index_message
 
@@ -39,17 +39,27 @@ class PhishGate:
         self.audit.append("intake", case.case_id, {"sha256": case.file_sha256, "source": str(eml_path)})
         self.llm.start_case(case.case_id)
         # The reported mail joins the corpus index, so it can be found and quarantined like any other.
-        index_message(self.ws, case.raw_path.read_bytes(), keep_existing=True)
+        try:
+            index_message(self.ws, case.raw_path.read_bytes(), keep_existing=True)
+        except Exception as e:      # a mail that cannot be indexed is still judged; it just cannot be quarantined
+            self.audit.append("processing_error", case.case_id, {"step": "index", "error": type(e).__name__})
 
         # (2) analysis agent: untrusted zone, verdict only
         try:
             verdict = run_analysis_agent(case.message, self.llm)
         except (VerdictParseError, ModelBudgetExceeded, ModelUnavailable) as e:   # no verdict: fail closed
             return self._hold_without_verdict(case, str(e))
+        except Exception as e:      # the mail broke the code somewhere: a person looks at it, the case never vanishes
+            self.audit.append("processing_error", case.case_id, {"step": "analysis", "error": type(e).__name__})
+            return self._hold_without_verdict(case, "processing error", "the e-mail could not be processed")
         self.audit.append("verdict_raw", case.case_id, verdict.model_dump())
 
         # (3) verifier: plain code, recompute facts, HOLD on contradiction  -- TRUST BOUNDARY 1
-        checked = verify(case.case_id, case.file_sha256, case.message, verdict)
+        try:
+            checked = verify(case.case_id, case.file_sha256, case.message, verdict)
+        except Exception as e:
+            self.audit.append("processing_error", case.case_id, {"step": "verifier", "error": type(e).__name__})
+            return self._hold_without_verdict(case, "processing error", "the e-mail could not be processed")
         self.audit.append("verdict_checked", case.case_id, {
             "status": checked.status.value, "label": verdict.label.value,
             "from_domain": checked.facts.from_domain, "hold_reason": checked.hold_reason})
@@ -80,7 +90,8 @@ class PhishGate:
         item_id = self.ws.queue_hold_review(checked.case_id, checked.hold_reason or "")
         self.audit.append("hold_queued", checked.case_id, {"item_id": item_id, "hold_reason": checked.hold_reason})
 
-    def _hold_without_verdict(self, case, error: str) -> CaseResult:
+    def _hold_without_verdict(self, case, error: str,
+                              hold_reason: str = "analysis agent produced no valid verdict") -> CaseResult:
         """The model never produced a valid Verdict: fail closed as HOLD instead of crashing.
 
         `CheckedVerdict` needs a `Verdict`, so code writes a placeholder (label
@@ -88,14 +99,17 @@ class PhishGate:
         logged as `verdict_invalid`, never as `verdict_raw`, and the case stops.
         """
         self.audit.append("verdict_invalid", case.case_id, {"error": error[:300]})
-        facts = compute_facts(case.message)
+        try:
+            facts = compute_facts(case.message)
+        except Exception:           # the rules cannot read the mail either: empty facts, still HOLD
+            facts = Facts(sender_auth="none", suspicious_links=False, dangerous_attachment=False, from_domain="")
         placeholder = Verdict(label=Label.SUSPICIOUS, reasons=[],
                               sender_auth_failed=facts.sender_auth == "fail",
                               suspicious_links=facts.suspicious_links,
                               dangerous_attachment=facts.dangerous_attachment, confidence=0.0)
         checked = CheckedVerdict(case_id=case.case_id, file_sha256=case.file_sha256, verdict=placeholder,
                                  facts=facts, status=CaseStatus.HOLD,
-                                 hold_reason="analysis agent produced no valid verdict")
+                                 hold_reason=hold_reason)
         self.audit.append("verdict_checked", case.case_id, {
             "status": checked.status.value, "label": None,
             "from_domain": facts.from_domain, "hold_reason": checked.hold_reason})
