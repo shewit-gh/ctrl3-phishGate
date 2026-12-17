@@ -2,7 +2,7 @@
 
 Standard library only. An attachment is never opened, run or unpacked: the
 code looks at the file name, at the first bytes, and (for ZIP-based files) at
-the list of member names. Nothing is decompressed, so a zip bomb costs nothing.
+the names of all members. Nothing is decompressed, so a zip bomb costs nothing.
 
 An attachment is dangerous if any of these holds (the `why` codes below):
 
@@ -28,6 +28,7 @@ import binascii
 import email
 import io
 import quopri
+import struct
 import zipfile
 from email import policy
 from email.message import EmailMessage
@@ -38,7 +39,6 @@ DANGEROUS_EXT = {".exe", ".scr", ".js", ".vbs", ".bat", ".cmd", ".ps1", ".hta", 
                  ".docm", ".xlsm", ".pptm", ".iso", ".lnk"}
 
 MAX_INSPECT_BYTES = 20 * 1024 * 1024      # larger attachments are judged by name only
-MAX_ZIP_MEMBERS = 2000
 MAX_NESTING = 32                          # containers (multipart, mail in a mail) are followed this deep
 NESTING_LIMIT = "nesting_limit"
 
@@ -61,6 +61,22 @@ def _payload(part) -> bytes:
     return data if isinstance(data, bytes) else b""
 
 
+def _local_header_names(data: bytes) -> list[str]:
+    """Member names read from the headers in front of each member.
+
+    The list at the end of a ZIP can be missing, damaged or different from these headers, and
+    unpacking tools differ in which of the two they believe, so both are read.
+    """
+    names, at = [], data.find(_ZIP)
+    while at != -1:
+        size = struct.unpack_from("<H", data, at + 26)[0] if at + 30 <= len(data) else 0
+        raw = data[at + 30:at + 30 + size]
+        if raw:
+            names.append(raw.decode("utf-8", "replace").lower())
+        at = data.find(_ZIP, at + 4)
+    return names
+
+
 def inspect_bytes(name: str, data: bytes) -> list[str]:
     """Reason codes for one attachment. Fixed strings only; nothing from the file is copied out."""
     why: list[str] = []
@@ -77,10 +93,10 @@ def inspect_bytes(name: str, data: bytes) -> list[str]:
     elif data.startswith(_ZIP):
         try:
             with zipfile.ZipFile(io.BytesIO(data)) as z:
-                infos = z.infolist()[:MAX_ZIP_MEMBERS]
+                infos = z.infolist()               # every member: a cut-off list hides what comes after it
         except (zipfile.BadZipFile, ValueError, OSError):
             infos = []
-        members = [i.filename.lower() for i in infos]
+        members = [i.filename.lower() for i in infos] + _local_header_names(data)
         if any(PurePosixPath(m).name == "vbaproject.bin" for m in members):
             why.append("macro")
         if any(PurePosixPath(m).suffix in DANGEROUS_EXT for m in members):

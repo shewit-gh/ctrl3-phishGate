@@ -308,3 +308,21 @@ def test_prompt_lists_nested_attachments_in_rule_order_and_shows_the_forwarded_t
     assert len(listed) == summary["attachments"]["attachment_count"] == 2
     assert listed[1]["filename"] == "review.exe" and summary["attachments"]["attachments"][1]["dangerous"]
     assert "Open the attached file" in visible_body(msg)
+
+
+# ---- ZIP members: every name is read, from both places a ZIP keeps them -----------
+
+def test_dangerous_member_after_many_harmless_ones_is_found():
+    from phishgate.rules.attachment_rules import inspect_bytes
+    members = [f"records/page_{i:05d}.txt" for i in range(5000)] + ["records/review.exe"]
+    assert inspect_bytes("records.zip", _zip(members)) == ["archive_member"]
+    assert inspect_bytes("records.zip", _zip(members[:-1])) == []
+
+
+def test_member_is_found_when_the_list_at_the_end_of_the_zip_is_cut_off_or_disagrees():
+    from phishgate.rules.attachment_rules import inspect_bytes
+    data = _zip(["readme.txt", "setup/run.exe"])
+    cut = data[:data.index(b"PK\x01\x02")]                  # no central directory: not a valid ZIP any more
+    assert inspect_bytes("files.zip", cut) == ["archive_member"]
+    renamed = data[:data.index(b"PK\x01\x02")] + data[data.index(b"PK\x01\x02"):].replace(b"run.exe", b"run.txt")
+    assert inspect_bytes("files.zip", renamed) == ["archive_member"]
