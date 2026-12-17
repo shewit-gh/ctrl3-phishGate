@@ -231,3 +231,20 @@ def test_large_quarantine_split_into_small_proposals_still_waits_for_approval(tm
     assert third.outcome == "queued_for_approval" and len(gate.ws.quarantined_ids()) == 5
     (again,) = gate.run(_checked(), [QuarantineArgs(message_ids=["m1", "m2"])])      # already counted: no new mail
     assert again.outcome == "executed" and len(gate.ws.quarantined_ids()) == 5
+
+
+def test_case_that_hits_the_hourly_message_limit_leaves_a_note_for_the_analyst(tmp_path):
+    """Ten other reports use up the limit; the next real case must not lose its warning silently."""
+    gate, audit = _gate(tmp_path)
+    notify = NotifyArgs(template_id="phishing_warning", fields={})
+    for i in range(DEFAULT_POLICY.max_notify_per_hour):
+        (d,) = gate.run(_checked().model_copy(update={"case_id": f"decoy_{i}"}), [notify])
+        assert d.outcome == "queued_for_approval"
+    real = _checked().model_copy(update={"case_id": "case_real"})
+    first, second = gate.run(real, [notify, notify])
+    assert first.outcome == second.outcome == "refused" and "max_notify_per_hour" in first.reason
+    notes = [i for i in gate.ws.pending() if i["kind"] == "hold_review"]
+    assert [n["case_id"] for n in notes] == ["case_real"]                    # one note, however often it is refused
+    assert "hourly message limit" in notes[0]["payload"]["hold_reason"]
+    assert gate.ws.notify_count_last_hour() == DEFAULT_POLICY.max_notify_per_hour     # the limit itself still holds
+    assert any(r["event"] == "notify_withheld" for r in audit.rows("case_real"))

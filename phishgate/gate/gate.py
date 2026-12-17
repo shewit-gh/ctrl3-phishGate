@@ -15,7 +15,8 @@ What the gate checks, in order:
   * notify: template allowed, template matches the checked label, field names
     on the allow-list, and field VALUES equal to what the gate derives itself
     from the checked verdict. The model's values are never written into a
-    message, so no attacker-written string can reach one (threat T2);
+    message, so no attacker-written string can reach one (threat T2). A
+    draft stopped by the hourly limit leaves a note for the analyst instead;
   * quarantine: every id must exist in the corpus AND be a mail from the
     sender of this case, otherwise nothing is done. More than
     `bulk_quarantine_threshold` mails in one case, in one proposal or over
@@ -43,6 +44,10 @@ from .policy import Policy
 
 # Audit events that mean "the gate ran a tool". The per-case budget counts these.
 TOOL_CALL_EVENTS = ("notify_queued", "quarantine_queued", "quarantine_executed", "search_sender_executed")
+
+# Written by code into the analyst queue when the hourly limit stops a draft.
+WITHHELD_NOTE = ("warning draft not created: the hourly message limit was reached. "
+                 "The case is still open; write the warning by hand if one is needed.")
 
 # The sender domain comes from the From header, which the attacker writes. It is
 # only allowed into a message if it has the shape of a plain host name.
@@ -92,6 +97,15 @@ class Gate:
         """Tool calls already made for this case, read back from the audit log."""
         return sum(1 for r in self.audit.rows(case_id) if r["event"] in TOOL_CALL_EVENTS)
 
+    def _note_withheld_warning(self, checked: CheckedVerdict) -> None:
+        """The hourly limit stopped a draft. The limit stays, but the case must not lose its warning
+        without anyone knowing: one note per case goes to the analyst queue. It is not a message and
+        holds no text from the mail, so filling the limit with other reports cannot hide this case."""
+        if any(r["event"] == "notify_withheld" for r in self.audit.rows(checked.case_id)):
+            return
+        item_id = self.ws.queue_hold_review(checked.case_id, WITHHELD_NOTE)
+        self.audit.append("notify_withheld", checked.case_id, {"item_id": item_id})
+
     def _quarantined_so_far(self, case_id: str) -> set[str]:
         """Ids this case has already quarantined without approval, read back from the audit log."""
         done: set[str] = set()
@@ -133,6 +147,7 @@ class Gate:
             values = {k: trusted[k] for k in allowed}   # gate-derived values only, never p.fields
             with self.ws.exclusive():                   # count and queue as one step, also across processes
                 if self.ws.notify_count_last_hour() >= self.policy.max_notify_per_hour:
+                    self._note_withheld_warning(checked)
                     return self._refuse(checked, p, "max_notify_per_hour reached")
                 draft = notify.draft(self.ws, checked.case_id, p.template_id, values, self.templates_dir)
             self.audit.append("notify_queued", checked.case_id, draft)

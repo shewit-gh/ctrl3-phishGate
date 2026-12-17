@@ -82,7 +82,9 @@ def test_processes_writing_at_the_same_time_keep_the_chain_and_the_message_limit
     assert [p.wait(timeout=120) for p in procs] == [0] * 8
     audit = AuditLog(tmp_path / "audit.sqlite3")
     assert audit.verify_chain() == (True, None)
-    assert len(audit.rows()) == 8 * 15 * 2                       # no row lost: intake + one gate row per case
+    events = [r["event"] for r in audit.rows()]
+    assert events.count("intake") == 8 * 15                      # no row lost
+    assert events.count("notify_queued") + events.count("gate_refused") == 8 * 15
     assert Workspace(tmp_path).notify_count_last_hour() == DEFAULT_POLICY.max_notify_per_hour
 
 
