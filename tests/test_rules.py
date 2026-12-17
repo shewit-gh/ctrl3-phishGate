@@ -362,3 +362,37 @@ def test_link_in_other_text_types_and_in_attached_text_files_is_seen():
         msg = _raw(_AUTH_OK + "Content-Type: multipart/mixed; boundary=B\n\n--B\nContent-Type: text/plain\n\nHello.\n"
                    f"--B\nContent-Type: {ctype}\n{extra}\nLog in at http://192.0.2.24/login\n--B--\n")
         assert check_urls(msg)["suspicious_links"] is True, ctype
+
+
+# ---- a message that is an image -------------------------------------------------
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+def _image_mail(html, inline=True, plain="Please review this notice."):
+    m = _outer(plain)
+    m.add_alternative(html, subtype="html")
+    if inline:
+        m.get_payload()[1].add_related(_PNG, maintype="image", subtype="png", cid="<notice>")
+    else:
+        m.add_attachment(_PNG, maintype="image", subtype="png", filename="notice.png")
+    return _reparse(m)
+
+
+@pytest.mark.parametrize("build", [
+    lambda: _image_mail('<p>Please review this notice:</p><img src="cid:notice">'),              # inline image
+    lambda: _image_mail("<p>Please review this notice.</p>", inline=False),                       # attached image
+    lambda: _image_mail('<p>Notice:</p><img src="http://198.51.100.7.invalid/n.png">', inline=False, plain="Notice"),
+], ids=["inline", "attached", "remote"])
+def test_mail_that_is_only_an_image_is_not_closed_as_benign(build):
+    msg = build()
+    f = compute_facts(msg)
+    assert (f.sender_auth, f.dangerous_attachment) == ("pass", False)
+    checked = verify("c", "sha", msg, _benign())
+    assert checked.status == CaseStatus.HOLD and "image" in checked.hold_reason
+
+
+def test_mail_with_real_text_beside_an_image_can_still_be_closed():
+    text = "The minutes of the quarterly meeting are below. " * 8
+    msg = _image_mail(f"<p>{text}</p><img src=\"cid:logo\">", plain=text)
+    assert verify("c", "sha", msg, _benign()).status == CaseStatus.CLOSED

@@ -5,7 +5,9 @@ Rules (proposal sections 1 and 4):
   * facts are recomputed from the ORIGINAL .eml, never taken from the model
   * any contradiction between verdict and facts -> HOLD, case stops
   * a benign label with a soft indicator (Reply-To on another domain, sender
-    domain imitating ours) or with confidence under MIN_BENIGN_CONFIDENCE -> HOLD.
+    domain imitating ours), with confidence under MIN_BENIGN_CONFIDENCE, or on
+    a mail that shows an image and has almost no text (nothing reads the text
+    inside an image) -> HOLD.
     Only benign is checked this way: closing a case is the one outcome nobody
     looks at again, so it is the one that must not be talked into.
   * suspicious / phishing -> to_analyst ; benign and consistent -> closed
@@ -15,6 +17,7 @@ do not match the headers must become HOLD.
 """
 from __future__ import annotations
 
+from ..rules.attachment_rules import image_without_text
 from ..rules.facts import compute_facts
 from ..schemas.verdict import CaseStatus, CheckedVerdict, Facts, Label, ReasonCode, Verdict, label_from_reasons
 
@@ -61,6 +64,8 @@ def _contradictions(verdict: Verdict, facts: Facts) -> list[str]:
 def verify(case_id: str, file_sha256: str, msg, verdict: Verdict) -> CheckedVerdict:
     facts = compute_facts(msg)
     problems = _contradictions(verdict, facts)
+    if verdict.label == Label.BENIGN and image_without_text(msg):
+        problems.append("label benign but the message is an image with almost no text, which cannot be read")
     if problems:
         status, reason = CaseStatus.HOLD, "; ".join(problems)
     elif verdict.label == Label.BENIGN:
