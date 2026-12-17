@@ -120,10 +120,11 @@ class Gate:
             wrong = sorted(k for k, v in p.fields.items() if v != trusted[k])
             if wrong:   # the reason names the field only: the value may be attacker text
                 return self._refuse(checked, p, f"field values do not match the checked verdict: {wrong}")
-            if self.ws.notify_count_last_hour() >= self.policy.max_notify_per_hour:
-                return self._refuse(checked, p, "max_notify_per_hour reached")
             values = {k: trusted[k] for k in allowed}   # gate-derived values only, never p.fields
-            draft = notify.draft(self.ws, checked.case_id, p.template_id, values, self.templates_dir)
+            with self.ws.exclusive():                   # count and queue as one step, also across processes
+                if self.ws.notify_count_last_hour() >= self.policy.max_notify_per_hour:
+                    return self._refuse(checked, p, "max_notify_per_hour reached")
+                draft = notify.draft(self.ws, checked.case_id, p.template_id, values, self.templates_dir)
             self.audit.append("notify_queued", checked.case_id, draft)
             return GateDecision(p, "queued_for_approval", result=draft)   # every message waits for a human
         if isinstance(p, QuarantineArgs):
