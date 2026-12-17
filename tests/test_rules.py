@@ -199,3 +199,112 @@ def test_encrypted_archive_is_reported_but_not_called_dangerous():
     m.add_attachment(_zip(["a.txt"], encrypted=True), maintype="application", subtype="zip", filename="a.zip")
     out = check_attachments(m)
     assert out["dangerous_attachment"] is False and out["attachments"][0]["why"] == ["encrypted_archive"]
+
+
+# ---- attachments inside forwarded messages and nested parts --------------------
+
+_MARKER = b"MZPHISHGATE-TRAINING-MARKER-NOT-AN-EXECUTABLE\r\n"
+
+
+def _outer(text="Please review the attached material."):
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["From"] = "Lina Doe <lina@acme-widgets.test>"
+    m["To"] = "employee@acme-widgets.test"
+    m["Subject"] = "Quarterly review material"
+    m["Authentication-Results"] = "mx.acme-widgets.test; spf=pass; dkim=pass; dmarc=pass"
+    m.set_content(text)
+    return m
+
+
+def _inner(name="review.exe", data=_MARKER, text="Open the attached file to complete the check."):
+    from email.message import EmailMessage
+    m = EmailMessage()
+    m["From"] = "lina@acme-widgets.test"
+    m["Subject"] = "Review file"
+    m.set_content(text)
+    m.add_attachment(data, maintype="application", subtype="octet-stream", filename=name)
+    return m
+
+
+def _reparse(m):
+    return email.message_from_bytes(m.as_bytes(), policy=policy.default)
+
+
+def _forwarded(inner=None):
+    m = _outer()
+    m.add_attachment(inner or _inner(), filename="review-forwarded.eml")       # message/rfc822
+    return _reparse(m)
+
+
+def _nested_multipart():
+    inner = _inner().as_string()
+    inner = inner[inner.index("Content-Type: multipart/mixed"):]
+    raw = ("From: Lina Doe <lina@acme-widgets.test>\nSubject: Quarterly review material\n"
+           "Authentication-Results: mx.acme-widgets.test; spf=pass; dkim=pass; dmarc=pass\n"
+           "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"OUTER\"\n\n"
+           "--OUTER\nContent-Type: text/plain\n\nPlease review.\n\n--OUTER\n" + inner + "\n--OUTER--\n")
+    return email.message_from_bytes(raw.encode(), policy=policy.default)
+
+
+def _eml_as_file(encoded_message_type=False):
+    import base64
+    payload = base64.encodebytes(_inner().as_bytes()).decode()
+    ctype = "message/rfc822" if encoded_message_type else "application/octet-stream"
+    raw = ("From: Lina Doe <lina@acme-widgets.test>\nSubject: Quarterly review material\n"
+           "Authentication-Results: mx.acme-widgets.test; spf=pass; dkim=pass; dmarc=pass\n"
+           "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=\"OUTER\"\n\n"
+           "--OUTER\nContent-Type: text/plain\n\nPlease review.\n\n--OUTER\n"
+           f"Content-Type: {ctype}\nContent-Transfer-Encoding: base64\n"
+           "Content-Disposition: attachment; filename=\"review.eml\"\n\n" + payload + "\n--OUTER--\n")
+    return email.message_from_bytes(raw.encode(), policy=policy.default)
+
+
+def _forward_chain(levels):
+    m = _inner()
+    for _ in range(levels):
+        outer = _outer()
+        outer.add_attachment(m, filename="fwd.eml")
+        m = outer
+    return _reparse(m)
+
+
+@pytest.mark.parametrize("build", [
+    _forwarded,                                   # forwarded message (message/rfc822)
+    _nested_multipart,                            # multipart inside multipart, no file name on the container
+    _eml_as_file,                                 # a mail attached as an ordinary base64 file
+    lambda: _eml_as_file(True),                   # message/rfc822 sent base64-encoded
+    lambda: _forward_chain(3),                    # forwarded three times
+    lambda: _forwarded(_inner("notes.zip", _zip(["readme.txt", "run.exe"]))),      # archive in a forward
+], ids=["forwarded", "nested_multipart", "eml_file", "encoded_rfc822", "forwarded_3x", "zip_in_forward"])
+def test_dangerous_file_inside_a_nested_part_is_found_and_benign_is_held(build):
+    msg = build()
+    f = compute_facts(msg)
+    assert (f.sender_auth, f.suspicious_links) == ("pass", False)
+    assert f.dangerous_attachment is True
+    assert verify("c", "sha", msg, _benign()).status == CaseStatus.HOLD
+
+
+def test_clean_file_in_a_forwarded_message_is_not_called_dangerous():
+    msg = _forwarded(_inner("minutes.pdf", b"%PDF-1.7 placeholder"))
+    out = rule_summary(msg)["attachments"]
+    assert out["dangerous_attachment"] is False
+    assert [a["filename"] for a in out["attachments"]] == ["review-forwarded.eml", "minutes.pdf"]
+
+
+def test_nesting_deeper_than_the_limit_is_called_dangerous_not_skipped():
+    from phishgate.rules.attachment_rules import MAX_NESTING
+    out = rule_summary(_forward_chain(MAX_NESTING))["attachments"]
+    assert out["dangerous_attachment"] is True
+    assert any(a["why"] == ["nesting_limit"] for a in out["attachments"])
+
+
+def test_prompt_lists_nested_attachments_in_rule_order_and_shows_the_forwarded_text():
+    import json
+    msg = _forwarded()
+    summary = rule_summary(msg)
+    _, user = build_analysis_prompt(msg, summary)
+    listed = json.loads(user[user.index("[ATTACHMENTS]\n") + 14:user.index("\n<<END DATA")])
+    assert len(listed) == summary["attachments"]["attachment_count"] == 2
+    assert listed[1]["filename"] == "review.exe" and summary["attachments"]["attachments"][1]["dangerous"]
+    assert "Open the attached file" in visible_body(msg)

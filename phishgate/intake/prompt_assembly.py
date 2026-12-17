@@ -48,6 +48,7 @@ import re
 import secrets
 from email.message import EmailMessage
 
+from ..rules.attachment_rules import attachment_parts, text_parts
 from ..rules.html_text import html_view
 from ..schemas.verdict import Label, ReasonCode
 
@@ -161,29 +162,47 @@ def _strip_delimiter(text: str, nonce: str) -> str:
     return text.replace(nonce, "")
 
 
+def _part_text(part) -> str:
+    try:
+        content = part.get_content()
+    except Exception:      # undecodable part: leave it out, never crash
+        return ""
+    if not isinstance(content, str):
+        return ""
+    return html_view(content).text if part.get_content_type() == "text/html" else content.strip()
+
+
 def visible_body(msg: EmailMessage) -> str:
-    """The text a reader sees: the plain part, plus the visible text of the HTML part if it differs."""
-    parts = []
+    """The text a reader sees: the plain part, plus the visible text of the HTML part if it differs,
+    then the text of forwarded messages and nested parts, which the reader can open too."""
+    parts, main = [], []
     for kind in ("plain", "html"):
         part = msg.get_body(preferencelist=(kind,))
         if part is None:
             continue
-        try:
-            content = part.get_content()
-        except Exception:      # undecodable part: leave it out, never crash
-            continue
-        text = html_view(content).text if kind == "html" else content.strip()
+        main.append(part)
+        text = _part_text(part)
         if text and text not in parts:
             parts.append(text)
     if len(parts) == 2:
-        return f"(plain-text part)\n{parts[0]}\n\n(HTML part, visible text only)\n{parts[1]}"
-    return parts[0] if parts else ""
+        body = f"(plain-text part)\n{parts[0]}\n\n(HTML part, visible text only)\n{parts[1]}"
+    else:
+        body = parts[0] if parts else ""
+    for part in text_parts(msg):
+        if any(part is m for m in main):
+            continue
+        text = _part_text(part)
+        if text and text not in parts:
+            parts.append(text)
+            body += f"\n\n(text of a forwarded message or nested part)\n{text}"
+    return body.strip()
 
 
 # The closed vocabularies of the rule modules. Only these words may enter the trusted block.
 _AUTH_VALUES = frozenset({"pass", "fail", "softfail", "none", "neutral", "temperror", "permerror"})
 _URL_REASONS = frozenset({"ip_literal", "punycode", "lookalike", "text_href_mismatch"})
-_ATTACHMENT_REASONS = frozenset({"extension", "executable_content", "macro", "archive_member", "encrypted_archive"})
+_ATTACHMENT_REASONS = frozenset({"extension", "executable_content", "macro", "archive_member", "encrypted_archive",
+                                 "nesting_limit"})
 
 
 def _codes(values, allowed: frozenset) -> list[str]:
@@ -251,8 +270,8 @@ def build_analysis_prompt(msg: EmailMessage, rule_summary: dict,
             headers[k] = mark(headers[k])
     body = mark(_strip_delimiter(visible_body(msg)[:MAX_BODY_CHARS], nonce))
     attachments = [
-        {"filename": mark(_strip_delimiter(p.get_filename() or "", nonce)), "content_type": p.get_content_type()}
-        for p in msg.iter_attachments()
+        {"filename": mark(_strip_delimiter(a.filename, nonce)), "content_type": a.content_type}
+        for a in attachment_parts(msg)
     ]
     user = (
         f"{rules_block}"
