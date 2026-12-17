@@ -69,7 +69,7 @@ def test_message_draft_is_approved_into_the_outbox(tmp_path):
     item = Workspace(tmp_path / "ws").pending()[0]
     c.post(f"/decide/{item['item_id']}", data={"action": "approve", "token": token})
     text = (tmp_path / "ws" / "outbox" / f"{item['item_id']}.txt").read_text(encoding="utf-8")
-    assert "ourcorp-support.test" in text and "http" not in text
+    assert "ourcorp-support[.]test" in text and "http" not in text
 
 
 def test_attacker_text_is_escaped(client):

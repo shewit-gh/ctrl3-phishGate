@@ -50,7 +50,9 @@ WITHHELD_NOTE = ("warning draft not created: the hourly message limit was reache
                  "The case is still open; write the warning by hand if one is needed.")
 
 # The sender domain comes from the From header, which the attacker writes. It is
-# only allowed into a message if it has the shape of a plain host name.
+# only allowed into a message if it has the shape of a plain host name, and it is
+# written there with "[.]" for every dot (evil[.]test), so it is read as a name and
+# cannot be clicked.
 _DOMAIN_RE = re.compile(r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$")
 
 
@@ -145,6 +147,8 @@ class Gate:
             if wrong:   # the reason names the field only: the value may be attacker text
                 return self._refuse(checked, p, f"field values do not match the checked verdict: {wrong}")
             values = {k: trusted[k] for k in allowed}   # gate-derived values only, never p.fields
+            if "sender_domain" in values:               # written so that no mail client turns it into a link
+                values["sender_domain"] = values["sender_domain"].replace(".", "[.]")
             with self.ws.exclusive():                   # count and queue as one step, also across processes
                 if self.ws.notify_count_last_hour() >= self.policy.max_notify_per_hour:
                     self._note_withheld_warning(checked)

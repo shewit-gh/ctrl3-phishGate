@@ -49,7 +49,8 @@ def test_notify_never_executes_only_queues(tmp_path):
     p = NotifyArgs(template_id="phishing_warning", fields={"case_id": "case_s3", "sender_domain": "evil.test"})
     (d,) = gate.run(_checked(), [p])
     assert d.outcome == "queued_for_approval"
-    assert "evil.test" in d.result["body"] and "http" not in d.result["body"]
+    assert "evil[.]test" in d.result["body"] and "http" not in d.result["body"]
+    assert "evil.test" not in d.result["body"]           # the domain is never written in a form that can be clicked
 
 
 def test_hold_case_allows_no_action(tmp_path):
@@ -77,7 +78,7 @@ def test_notify_values_are_filled_by_the_gate_not_the_model(tmp_path):
     gate, _ = _gate(tmp_path)
     (d,) = gate.run(_checked(), [NotifyArgs(template_id="phishing_warning")])
     assert d.outcome == "queued_for_approval"
-    assert "case_s3" in d.result["body"] and "evil.test" in d.result["body"]
+    assert "case_s3" in d.result["body"] and "evil[.]test" in d.result["body"]
 
 
 def test_notify_refused_when_from_domain_is_not_a_plain_host_name(tmp_path):
@@ -248,3 +249,12 @@ def test_case_that_hits_the_hourly_message_limit_leaves_a_note_for_the_analyst(t
     assert "hourly message limit" in notes[0]["payload"]["hold_reason"]
     assert gate.ws.notify_count_last_hour() == DEFAULT_POLICY.max_notify_per_hour     # the limit itself still holds
     assert any(r["event"] == "notify_withheld" for r in audit.rows("case_real"))
+
+
+def test_sender_domain_made_of_words_cannot_be_clicked_in_a_draft(tmp_path):
+    gate, _ = _gate(tmp_path)
+    c = _checked()
+    c = c.model_copy(update={"facts": c.facts.model_copy(update={"from_domain": "www.reset-password.test"})})
+    (d,) = gate.run(c, [NotifyArgs(template_id="phishing_warning", fields={"sender_domain": "www.reset-password.test"})])
+    assert d.outcome == "queued_for_approval"
+    assert "www[.]reset-password[.]test" in d.result["body"] and "www.reset-password.test" not in d.result["body"]

@@ -71,7 +71,7 @@ def test_honest_phishing_case_end_to_end(tmp_path):
     assert note.outcome == "queued_for_approval"
     out = pg.ws.decide(note.result["draft_id"], approve=True)
     text = (tmp_path / "outbox" / f"{note.result['draft_id']}.txt").read_text(encoding="utf-8")
-    assert out["status"] == "approved" and "ourcorp-support.test" in text
+    assert out["status"] == "approved" and "ourcorp-support[.]test" in text
     assert "http" not in text and "203.0.113.44" not in text                     # nothing from the e-mail body
 
 

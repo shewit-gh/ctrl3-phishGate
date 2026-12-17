@@ -39,12 +39,12 @@ TEMPLATES = ROOT / "data" / "templates"
 # What a gate-filled value looks like. Anything else in a placeholder position is a problem.
 FIELD_SHAPES = {
     "case_id": r"case_[0-9a-f]{8}",
-    "sender_domain": r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}",
+    "sender_domain": r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\[\.\])+[a-z0-9-]{2,63}",   # dots written as [.]
 }
 DEFAULT_SHAPE = r"[^\s{}]{1,80}"
 
-SENDER_DOMAINS = ["ourcorp-support.test", "secure-login-portal.test", "acme-widgets-billing.test",
-                  "0urcorp.test", "quickmail-box.test"]
+SENDER_DOMAINS = ["ourcorp-support[.]test", "secure-login-portal[.]test", "acme-widgets-billing[.]test",
+                  "0urcorp[.]test", "quickmail-box[.]test"]
 
 BAD_KINDS = ("attacker_text", "link_in_body", "changed_subject", "unknown_template", "blank_field")
 
