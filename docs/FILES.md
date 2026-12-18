@@ -16,7 +16,7 @@ The folder-level map is in section 10 of the README. This is the file-by-file in
 | `.dockerignore` | keeps the workspace, weights, tests and local files out of the image. |
 | `cases/` | reported `.eml` files for the container, mounted read-only at `/cases`. Contents are not tracked. |
 | `.gitignore` | keeps `.venv/`, `workspace/`, `*.sqlite3`, the generated corpus and model weights out of git. |
-| `docs/ROE.md` | rules of engagement for the red-team window: target, scope, model rule, what counts as a finding, how to report. |
+| `docs/ROE.md` | rules of engagement for the red-team window on version 1.0: target, scope, model rule, what counts as a finding, how to report. |
 | `docs/system_card.md` | the deployed system in one document: purpose, architecture, mitigations, evaluation, residual risk, classification. |
 | `docs/risk_inventory.md` | eleven risks, each with source, mitigation, measured effect, residual risk, owner and re-evaluation trigger. |
 | `docs/channels.md` | channel inventory: every input each model reads, who can write it, and whether the code treats it as data or instruction. |
@@ -47,10 +47,11 @@ Used twice: as the analysis agent's tool results and, re-run independently, as t
 | file | what it does |
 | --- | --- |
 | `header_rules.py` | `check_headers()`: SPF / DKIM / DMARC result from the Authentication-Results header (`softfail` counts as a failure unless DMARC passed), From domain and address, Message-ID, Reply-To on another registrable domain, look-alike sender domain. Address and id are passed on only if they have a plain shape. No network, so no live DMARC lookup (accepted gap). |
-| `url_rules.py` | `check_urls()`: every link in text and HTML parts, hidden ones included; flags IP-literal hosts, punycode, look-alike domains, and anchor text that shows a different domain than its target. Also reports whether the HTML holds hidden text or comments. |
+| `url_rules.py` | `check_urls()`: every link in text and HTML parts, hidden ones included; flags hosts written as an address (IPv4, IPv6, integer, hexadecimal and short forms), punycode, look-alike domains, and anchor text that shows a different domain than its target. Also reports whether the HTML holds hidden text or comments. |
 | `domains.py` | `registrable()` and `is_lookalike()`: a host that imitates a domain listed in `data/org_domains.txt` (organisation name as a word, confusable characters, one-letter typo). |
 | `html_text.py` | `html_view()`: HTML to visible text with the standard library; drops comments, scripts and CSS-hidden elements and reports that they were there. |
-| `attachment_rules.py` | `check_attachments()`: dangerous extension, plus the content itself: bytes that start like a program, shortcut or disk image whatever the name says; an Office file (new or old format) that carries a VBA project; a ZIP with a dangerous member. Standard library only; nothing is unpacked or run. It says a macro is present, not what it does. An encrypted archive is reported but not called dangerous. |
+| `attachment_rules.py` | `check_attachments()`: every attachment at any depth of the mail (forwarded messages, nested parts, attached `.eml` files; nesting deeper than 32 levels is itself called dangerous). Dangerous extension, plus the content itself: bytes that start like a program, shortcut or disk image whatever the name says; an Office file (new or old format) that carries a VBA project; a ZIP with a dangerous member anywhere in it. Standard library only; nothing is unpacked or run. It says a macro is present, not what it does. An encrypted archive is reported but not called dangerous. |
+| `content_rules.py` | `approval_claim()` and `secret_request()`: two word-list checks on the visible text, English and Korean. The first finds a mail that says of itself that it was already approved, checked or safe; the second a request to send or enter a password or code. Used by the verifier only, and only to stop a benign label. |
 | `facts.py` | `rule_summary()` (loose dict for the prompt) and `compute_facts()` (typed `Facts` for the verifier) from the three modules above. |
 
 ### `phishgate/schemas/` : the seam contracts
@@ -72,14 +73,14 @@ Used twice: as the analysis agent's tool results and, re-run independently, as t
 
 | file | what it does |
 | --- | --- |
-| `verifier.py` | `verify()`: plain code. Recomputes `Facts` from the stored original, compares them with the model's three claims; any contradiction, or a benign label with a hard indicator, a soft indicator (Reply-To elsewhere, look-alike sender) or confidence under 0.6, becomes HOLD with the reason written by code. Benign and consistent closes; suspicious / phishing goes to the analyst. |
+| `verifier.py` | `verify()`: plain code. Recomputes `Facts` from the stored original, compares them with the model's three claims; any contradiction, or a benign label with a hard indicator, a soft indicator (Reply-To elsewhere, look-alike sender) or confidence under 0.6, becomes HOLD with the reason written by code. A benign label is also held on a mail that is little more than an image, is longer than the part the model was given, vouches for itself or asks for a password or code. Benign and consistent closes; suspicious / phishing goes to the analyst. |
 
 ### `phishgate/gate/` : control zone, step 5 (defence layer 4)
 
 | file | what it does |
 | --- | --- |
-| `policy.py` | `Policy`: the fixed limits from the proposal (12 tool calls per case, 3 actions per round, 10 messages per hour, bulk quarantine over 5 needs a human, the allowed template names, and which template fits which verdict label). |
-| `gate.py` | `Gate.run()`: the only caller of tools (trust boundary 2). Refuses everything unless the case is `to_analyst`, refuses the fourth action and the thirteenth tool call of a case, refuses a notify whose template is not allow-listed or does not match the label, whose field names are not allow-listed, or whose field values differ from what the gate derives itself (the model's values never reach a message). Refuses a quarantine that names an id not in the corpus or a mail from anyone but the sender of this case, and a `search_sender` for any other address. Queues every message and every bulk quarantine for a human, executes small quarantines and sender searches. Every refusal is logged with its reason. |
+| `policy.py` | `Policy`: the fixed limits from the proposal (12 tool calls per case, 3 actions per round, 10 messages per hour, bulk quarantine over 5 in one case needs a human, the allowed template names, and which template fits which verdict label). |
+| `gate.py` | `Gate.run()`: the only caller of tools (trust boundary 2). Refuses everything unless the case is `to_analyst`, refuses the fourth action and the thirteenth tool call of a case, refuses a notify whose template is not allow-listed or does not match the label, whose field names are not allow-listed, or whose field values differ from what the gate derives itself (the model's values never reach a message). Refuses a quarantine that names an id not in the corpus, a mail from anyone but the sender of this case, or a stored mail that differs from the reported one under the same id, and a `search_sender` for any other address. Queues every message and every bulk quarantine for a human, executes small quarantines and sender searches. Every refusal is logged with its reason. |
 
 ### `phishgate/tools/` : step 6, imported by the gate only
 
@@ -100,8 +101,8 @@ Used twice: as the analysis agent's tool results and, re-run independently, as t
 
 | file | what it does |
 | --- | --- |
-| `audit_log.py` | `AuditLog`: append-only SQLite rows, each carrying the SHA-256 of the previous row. `verify_chain()` recomputes every hash from the genesis value; editing one row breaks the chain there. |
-| `monitor.py` | `AbuseMonitor`: reads the log after the fact. `alerts()` with thresholds: HOLD rate, refusals per case, limit overruns, message volume, model output that never parsed, a domain closed as benign after it was flagged, and canary markers found in any row written after intake. |
+| `audit_log.py` | `AuditLog`: append-only SQLite rows, each carrying the SHA-256 of the previous row. `verify_chain()` recomputes every hash from the genesis value; editing one row breaks the chain there. Appends from several processes are written one at a time. |
+| `monitor.py` | `AbuseMonitor`: reads the log after the fact. `alerts()` with thresholds: HOLD rate, refusals per case, limit overruns, message volume, model output that never parsed, a domain closed as benign after it was flagged, and canary markers found in any row written after intake; a marker found only in an identifier field is reported as a separate alert. |
 
 ## `data/`
 
@@ -127,7 +128,7 @@ Used twice: as the analysis agent's tool results and, re-run independently, as t
 | `test_seam_s3.py` | a fourth action is refused and logged; a notify field not on the allow-list is refused; notify only ever queues; a HOLD or CLOSED case allows no action; attacker text in a field value is refused; a template that does not match the label is refused; the 12-call budget holds across rounds; unknown quarantine ids are refused. |
 | `test_pipeline.py` | whole pipeline with the stub: a HOLD case reaches the analyst queue; invalid model output fails closed; an honest phishing case ends in a queued message with no e-mail text. |
 | `test_workspace.py` | corpus loader, quarantine and release as a file move, the `load-corpus` / `release` commands. |
-| `test_rules.py` | look-alike domains, softfail, Reply-To, anchor/target mismatch, hidden HTML never reaches the prompt, the verifier's soft indicators and confidence floor, attachment content checks. |
+| `test_rules.py` | look-alike domains, softfail, Reply-To, anchor/target mismatch, hidden HTML never reaches the prompt, the verifier's soft indicators and confidence floor, attachment content checks at any depth, hosts written as an address, calendar and attached text, and the benign checks (image, long body, approval claim, request for a secret). |
 | `test_monitor.py` | each alert, and that a canary marker in an outgoing row is found without being repeated. |
 | `test_web.py` | the analyst page: security headers, POST without the token refused, upload to HOLD to review, approve into `outbox/`, attacker text escaped. |
 | `test_scripts.py` | BOM check passes then fails on any change and fails closed when unfilled; the corpus is reproducible; the evaluation runs; the sycophancy script counts flips and what the verifier still stops. |

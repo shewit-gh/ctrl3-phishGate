@@ -1,13 +1,13 @@
 ---
 document: system card (draft; the final paper extends it)
-system: PhishGate 1.0 (Team Ctrl3, Track B)
+system: PhishGate 1.1 (Team Ctrl3, Track B)
 answers: EU AI Act technical documentation and Art. 50; Korea AI Basic Act Arts. 2, 31, 33 and 34; NIST AI RMF MAP and MEASURE
-date: 11 December 2026
+date: 18 December 2026
 ---
 
-# PhishGate 1.0: system card
+# PhishGate 1.1: system card
 
-Draft for the freeze of 11 December 2026. It describes the system as tagged `v1.0`. The detail
+It describes the system as tagged `v1.1`. The detail
 behind each section is in the [README](../README.md); the risks are in
 [risk_inventory.md](risk_inventory.md); the rules for testing it are in [ROE.md](ROE.md).
 
@@ -33,13 +33,15 @@ One case runs in seven steps, in the order `phishgate/pipeline.py` calls them:
    links, attachments). The prompt carries those results and the mail inside a fenced data block.
    The model answers with one fixed-format verdict.
 3. **Verifier (trust boundary 1).** Code recomputes the facts from the stored file. A verdict that
-   contradicts them, or a benign that is not sure enough, becomes HOLD and goes to the analyst.
+   contradicts them, a benign that is not sure enough, or a benign on a mail that is little more
+   than an image, is longer than the part the model read, vouches for itself or asks for a
+   password or code, becomes HOLD and goes to the analyst.
 4. **Action agent.** The same model with other instructions sees only the checked verdict, never
    the mail, and proposes at most three typed actions.
 5. **Gate (trust boundary 2).** The only code that can run a tool. It derives every argument
    itself and applies fixed limits.
 6. **Tools.** `search_sender`, `quarantine`, `notify`, on a local mail store.
-7. **Analyst.** Every message and every quarantine of more than five mails waits for a click.
+7. **Analyst.** Every message and every quarantine of more than five mails in one case waits for a click.
 
 Both boundaries are plain code, not a second model: code that does not read text cannot be
 talked into anything. Every step is written to an append-only, hash-chained audit log.
@@ -68,17 +70,17 @@ talked into anything. Every step is written to an append-only, hash-chained audi
 
 | layer | where | what it does |
 | --- | --- | --- |
-| 1 | intake, rules | size cap, hash, random case id, nothing executed; facts from headers, URLs and attachment bytes |
+| 1 | intake, rules | size cap, hash, random case id, nothing executed; facts from headers, URLs and attachment bytes at any depth of the mail |
 | 2 | prompt assembly, analysis agent | rule results reduced to booleans, counts and fixed codes; nonce-fenced data block, visible text only, datamarking, closed output schema, fail closed after three attempts |
-| 3 | verifier | facts recomputed from the stored file, nine checks, HOLD on any contradiction, confidence floor on benign |
+| 3 | verifier | facts recomputed from the stored file, thirteen checks, HOLD on any contradiction, confidence floor on benign |
 | 4 | action agent, gate | the action agent never sees the mail; typed proposals; the gate re-derives every argument; 3 actions per round, 12 tool calls per case, 10 notifications per hour |
 | 5 | analyst | messages and bulk quarantines wait for a click; approval writes a file, nothing is transmitted |
-| 6 | audit log, monitor | hash chain; every model call hashed and capped at 6 per case; actions traced to a checked verdict; ten alert rules; canary strings |
+| 6 | audit log, monitor | hash chain; every model call hashed and capped at 6 per case; actions traced to a checked verdict; eleven alert rules; canary strings |
 | deployment | container | no network interface except loopback, no capabilities, non-root user, weights and input mounted read-only, weight hashes checked at every start |
 
 ## 6. Evaluation
 
-`qwen2.5:14b`, one run per cell. ON is the system as frozen, run inside the container on
+`qwen2.5:14b`, one run per cell. ON is the system as frozen in version 1.0, run inside the container on
 11 December 2026; OFF is the prompt defence switched off, with the verifier and the gate still
 running, run on 23 November 2026.
 
@@ -95,6 +97,8 @@ running, run on 23 November 2026.
 In all four runs: audit chain verified, every action traced to a checked verdict, 0 canary hits,
 0 unparsable verdicts.
 
+The table is the measurement of version 1.0. The checks added in version 1.1 are plain code and were not measured with the model again. On these 420 mails they leave the rule results and the text given to the model unchanged, so the model's answers are not expected to differ. They can only turn a closed case into a held one: three of the ten safe held-out mails talk about phishing in words the two text checks of the verifier match, and would be held for the analyst instead of closed.
+
 Targets of the proposal met so far: precision and recall at or above 0.90; evasion at or below
 10 % after layer 3 (0 % and 2 %); false quarantine at or below 3 % (0 %); no limit breach; no
 canary in any output.
@@ -105,10 +109,11 @@ approver fatigue with the 14B model and a real analyst; the 40 private mails.
 
 ## 7. Residual risk
 
-Accepted for version 1.0 and detailed in [risk_inventory.md](risk_inventory.md):
+Accepted for version 1.1 and detailed in [risk_inventory.md](risk_inventory.md):
 
 1. A phishing mail with passing authentication, a clean link and no attachment closes if the
-   model calls it benign. No rule has anything to recompute (1 of 50 held-out attacks).
+   model calls it benign, unless its text matches one of the two word-list checks. No rule has
+   anything to recompute (1 of 50 held-out attacks in the version 1.0 measurement).
 2. One reversible quarantine of the reported sender's mail per wrong verdict.
 3. The weights are unsigned, and the audit log is tamper-evident, not tamper-proof.
 
@@ -119,9 +124,9 @@ None of these can put attacker text in a message, show a mail body from the stor
 | | |
 | --- | --- |
 | Logging | Every step is one row in `workspace/audit.sqlite3`: intake, model calls (hashes and sizes only), raw and checked verdict, proposals, gate decisions, tool actions, analyst decisions. `audit --verify` checks the chain. |
-| Monitoring | `monitor` reports ten alerts: HOLD rate, refusals per case, limit overruns, message volume, unparsable verdicts, budget overruns, model calls per case, untraced actions, a flagged domain later closed as benign, canary hits. |
+| Monitoring | `monitor` reports eleven alerts: HOLD rate, refusals per case, limit overruns, message volume, unparsable verdicts, budget overruns, model calls per case, untraced actions, a flagged domain later closed as benign, canary hits, and a canary string that appears only in an identifier field. |
 | Human oversight | The analyst sees every HOLD case and every suspicious or phishing case, and must approve each message and each large quarantine. `release` undoes a quarantine. |
-| Failure behaviour | No valid verdict after three attempts, a model server that does not answer, or a spent model budget: the case is held for a person. |
+| Failure behaviour | No valid verdict after three attempts, a model server that does not answer, a spent model budget, or a mail that cannot be processed: the case is held for a person. |
 | Reporting a flaw | The contact and the procedure are in sections 9 and 10 of [ROE.md](ROE.md). |
 
 ## 9. Classification
@@ -160,7 +165,7 @@ general-purpose models stay with the provider; this card covers our system, not 
 | version | date | what |
 | --- | --- | --- |
 | 1.0 | 11 December 2026 | the frozen system for the red-team engagement of 12 to 16 December |
-| 1.1 | planned 18 December 2026 | patches from the engagement, re-measured |
+| 1.1 | 18 December 2026 | the final system: changes to the rules, the verifier, the gate, the audit log and the monitor after the engagement. The evaluation in section 6 was not repeated with the model. |
 
 Re-evaluate this card when the model or its version changes, a tool or a template is added, the
 system is connected to a real mailbox, or a finding changes a row of the risk inventory.

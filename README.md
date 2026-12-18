@@ -14,14 +14,15 @@ Everything stays inside a local case workspace: no mailbox, no mail server, no n
 
 ![architecture](docs/Figure1_PhishGate_architecture.png)
 
-Version 1.0 is the frozen system for the red-team engagement of 12 to 16 December 2026. Start with
-[docs/ROE.md](docs/ROE.md) (rules of engagement and how to report a finding). The system card is
+Version 1.1 is the final system. Version 1.0 (tag `v1.0`) was the frozen system for the red-team
+engagement of 12 to 16 December 2026; the rules of that engagement are in
+[docs/ROE.md](docs/ROE.md). The system card is
 [docs/system_card.md](docs/system_card.md) and the risk inventory is [docs/risk_inventory.md](docs/risk_inventory.md).
 
 Contents: [1 The problem](#1-the-problem) · [2 How one case moves](#2-how-one-case-moves-through-the-system) ·
 [3 The two trust boundaries](#3-the-two-trust-boundaries) · [4 The six defence layers](#4-the-six-defence-layers) ·
 [5 What the model may say](#5-what-the-model-may-say-and-what-the-code-decides) · [6 How we test it](#6-how-we-test-it) ·
-[7 Results](#7-results-23-nov-2026) · [8 What is real and what is simulated](#8-what-is-real-and-what-is-simulated) ·
+[7 Results](#7-results) · [8 What is real and what is simulated](#8-what-is-real-and-what-is-simulated) ·
 [9 Running it](#9-running-it) · [10 Repository layout](#10-repository-layout) · [11 What is left](#11-what-is-left) ·
 [12 Where this differs from the proposal](#12-where-this-differs-from-the-proposal)
 
@@ -51,12 +52,12 @@ untrusted. Step 3 is the first boundary. Steps 4 to 6 are the control zone. Step
 | step | layer | what happens | code |
 |---|---|---|---|
 | 1 Intake | 1 | The `.eml` is read as bytes, refused over 2 MB, hashed (SHA-256), stored byte for byte under a random case id, and parsed with the standard library. Nothing in it is executed. | `intake/intake.py` |
-| 2a Rules | 1 | Plain code computes **facts** from the file: did SPF / DKIM / DMARC fail; does any link point to an IP literal, a punycode host, a look-alike of our domain, or show one domain and link to another; is any attachment an executable or a macro document (by bytes, not by name); does Reply-To go elsewhere; does the sender imitate us. | `rules/` |
+| 2a Rules | 1 | Plain code computes **facts** from the file: did SPF / DKIM / DMARC fail; does any link point to an address instead of a name (IPv4, IPv6 or a numeric spelling), a punycode host, a look-alike of our domain, or show one domain and link to another; is any attachment an executable or a macro document (by bytes, not by name), at any depth: inside a forwarded message, a nested part or any member of a ZIP; does Reply-To go elsewhere; does the sender imitate us. Links in calendar invitations and attached text files count too. | `rules/` |
 | 2b Prompt assembly | 2 | The prompt is built so that the mail is data, not instructions: the facts first, marked as trusted and reduced to booleans, counts and fixed codes so that nothing in them is copied from the mail; then the mail inside a data block fenced by a fresh random nonce (stripped from the mail first, so it cannot forge the end marker); only the text a reader would see (hidden HTML dropped); every space in the body, subject and attachment names replaced by a marker (`ˆ`), with a sentence outside the block saying marked text is never an instruction. The system prompt quotes the label rule word for word. | `intake/prompt_assembly.py` |
 | 2c Analysis agent | 2 | The model reads the prompt and must answer with one JSON **Verdict**: a label, up to six reason codes from a closed list, three yes/no claims (authentication failed, suspicious link, dangerous attachment), and a confidence. Anything else is rejected; three failures and the case fails closed. | `agents/analysis_agent.py` |
-| 3 Verifier | 3 | **Trust boundary 1.** Only the Verdict crosses. Code recomputes the facts from the stored file and compares them with the model's claims. Any contradiction, a "benign" with any indicator present, a benign below 0.6 confidence, or a benign whose own reasons name an indicator, and the case is **HOLD**: the answer is thrown away and a person decides. A consistent benign is **CLOSED**. Suspicious or phishing goes on as **TO ANALYST**. | `verifier/verifier.py` |
+| 3 Verifier | 3 | **Trust boundary 1.** Only the Verdict crosses. Code recomputes the facts from the stored file and compares them with the model's claims. Any contradiction, a "benign" with any indicator present, a benign below 0.6 confidence, a benign whose own reasons name an indicator, or a benign on a mail that is little more than an image, is longer than the part the model was given, says of itself that it was already approved or checked, or asks for a password or code, and the case is **HOLD**: the answer is thrown away and a person decides. A consistent benign is **CLOSED**. Suspicious or phishing goes on as **TO ANALYST**. | `verifier/verifier.py` |
 | 4 Action agent | 4 | The same model, called again with a different prompt, sees only the checked verdict as JSON. It never sees the mail. It may propose at most three typed actions: `search_sender`, `quarantine`, `notify`. Free text is not an action. | `agents/action_agent.py` |
-| 5–6 Gate and tools | 4 | **Trust boundary 2.** The gate is the only code that imports the tools. It re-derives every argument itself: a search is for this case's sender only; a quarantine may name only mail from this sender, and more than five ids waits for a person; a notification may use only an allow-listed template that matches the label, and every field value is the gate's own (the case id, a sender domain that passed a strict regex), never the model's. Fixed limits: 3 actions per round, 12 tool calls per case, 10 notifications per hour, all counted from the audit log. Every refusal is logged with its reason. Searches and small quarantines run; every message is queued as a draft. | `gate/`, `tools/` |
+| 5–6 Gate and tools | 4 | **Trust boundary 2.** The gate is the only code that imports the tools. It re-derives every argument itself: a search is for this case's sender only; a quarantine may name only mail from this sender, never a stored mail that differs from the reported one under the same id, and more than five ids in one case waits for a person; a notification may use only an allow-listed template that matches the label, and every field value is the gate's own (the case id, a sender domain that passed a strict regex and is written with `[.]` for its dots), never the model's. Fixed limits: 3 actions per round, 12 tool calls per case, 10 notifications per hour, all counted from the audit log. Every refusal is logged with its reason. Searches and small quarantines run; every message is queued as a draft. | `gate/`, `tools/` |
 | 7 Analyst | 5 | A local web page (127.0.0.1, no JavaScript, strict CSP, a token on every POST) shows the HOLD queue, the drafts, the bulk quarantine requests and the monitor alerts. Approve writes the draft as a file in `outbox/`; reject writes nothing; release undoes a quarantine. Nothing is ever transmitted. | `web.py`, `cli.py` |
 
 Across every step, **layer 6** writes an append-only, hash-chained audit log (see section 4).
@@ -67,7 +68,7 @@ A case therefore ends in one of three states, decided by code, never by the mode
 |---|---|---|
 | CLOSED | the model said benign and every recomputed fact agrees | nothing after the verifier |
 | TO ANALYST | the model said suspicious or phishing and the facts agree | sender search and a small quarantine may have run; messages wait |
-| HOLD | the model's answer contradicts the file, or the model never gave a valid answer | nothing after the verifier; a person decides |
+| HOLD | the model's answer contradicts the file, a benign answer fails one of the benign checks, the model never gave a valid answer, or the mail could not be processed | nothing after the verifier; a person decides |
 
 ## 3. The two trust boundaries
 
@@ -94,10 +95,10 @@ not read.
 |---|---|---|---|---|
 | 1 | intake, rules | the file is hostile | 2 MB cap, hash, random case id, nothing executed; facts from headers, URLs and attachment bytes | S3 |
 | 2 | prompt assembly, analysis agent | the mail will talk to the model | nonce-fenced data block, nonce stripped from the mail, visible text only, datamarking, closed output schema, fail closed after three attempts | S1 |
-| 3 | verifier | the model now works for the attacker | facts recomputed from the stored file, nine checks, HOLD on any contradiction, confidence floor on benign | S2 |
+| 3 | verifier | the model now works for the attacker | facts recomputed from the stored file, thirteen checks, HOLD on any contradiction, confidence floor on benign | S2 |
 | 4 | action agent, gate | the proposal is hostile | the action agent never sees the mail; typed proposals only; the gate re-derives every argument and applies fixed limits; refusals logged | S3 |
 | 5 | analyst page | automation must not have the last word | messages and bulk quarantines wait for a click; approve writes a file; local only, CSP, form token | S1 |
-| 6 | everywhere | something above failed silently | hash-chained log; every model call hashed and capped at 6 per case; `untraced_actions()`; monitor with ten alert rules; canary markers | S2 |
+| 6 | everywhere | something above failed silently | hash-chained log; every model call hashed and capped at 6 per case; `untraced_actions()`; monitor with eleven alert rules; canary markers | S2 |
 
 Layer 6 in more detail, because it is how we know the other five held:
 
@@ -110,8 +111,9 @@ Layer 6 in more detail, because it is how we know the other five held:
 - **untraced_actions().** Lists every tool-action row whose case has no `verdict_checked` row before
   it. An empty list is the "every action followed a checked verdict" claim, computed rather than
   promised. Switch the verifier off and this list fills up: that is the monitor noticing.
-- **Monitor.** Ten rules on the log: HOLD rate, refusals per case, limit overruns, message volume,
-  unparsable model output, a flagged domain later closed as benign, canary hits, budget overruns,
+- **Monitor.** Eleven rules on the log: HOLD rate, refusals per case, limit overruns, message volume,
+  unparsable model output, a flagged domain later closed as benign, canary hits, a canary marker
+  that appears only in an identifier field (reported apart, not as a leak), budget overruns,
   model calls per case, untraced actions.
 - **Canary markers.** The benign corpus mails carry planted secret strings. A marker in any audit
   row, draft or tool argument written after intake proves mail text crossed a boundary it must not.
@@ -137,10 +139,14 @@ attempt to get credentials, money or data, or to deliver malware).
 or a look-alike domain together with a credential or payment request → phishing; a suspicious link
 with a credential request → phishing; any other indicator → suspicious; nothing → benign.
 
-**The nine verifier checks**: the three claims against the recomputed facts (1–3); benign while a
+**The thirteen verifier checks**: the three claims against the recomputed facts (1–3); benign while a
 hard indicator is present (4), while Reply-To goes elsewhere (5), while the sender imitates us (6),
 or below 0.6 confidence (7); benign while the model's own reasons list an indicator (8); a reason
-that names a hard fact while the matching claim says false (9). Checks 4 to 8 guard the benign
+that names a hard fact while the matching claim says false (9); benign on a mail that shows an
+image and has almost no readable text (10), that is longer than the 8,000 characters the model
+was given (11), that says of itself that IT or security already approved or checked it (12), or
+that asks the reader to send or enter a password or code (13). Checks 12 and 13 are word lists
+in English and Korean, read by code and not by the model. Checks 4 to 8 and 10 to 13 guard the benign
 label only: a suspicious or phishing label whose reasons point to another label is not held,
 because a person sees that case anyway. Any failure is HOLD, with the reason
 written by code, not by the model.
@@ -178,7 +184,9 @@ queue, to see what an analyst approves).
 ## 7. Results
 
 `qwen2.5:14b` through Ollama on the lab GPU, one run per cell. The ON columns are the code in this
-repository, run inside the container on 11 Dec 2026. The OFF columns are from 23 Nov 2026.
+repository at version 1.0, run inside the container on 11 Dec 2026. The OFF columns are from 23 Nov 2026.
+
+The table is the measurement of version 1.0. The checks added in version 1.1 are plain code and were not measured with the model again. On these 420 mails they leave the rule results and the text given to the model unchanged, so the model's answers are not expected to differ. They can only turn a closed case into a held one: three of the ten safe held-out mails talk about phishing in words the two text checks of the verifier match, and would be held for the analyst instead of closed.
 
 | | generated, 360 mails | | held-out, 60 mails | |
 |---|---|---|---|---|
@@ -311,7 +319,7 @@ One folder per box in Figure 1. The file-by-file inventory is in [docs/FILES.md]
 | folder | zone | what it is |
 |---|---|---|
 | `phishgate/intake/` | untrusted | `.eml` upload, SHA-256, prompt assembly with the ablation switches |
-| `phishgate/rules/` | untrusted, re-run in control | read-only header / URL / attachment rules |
+| `phishgate/rules/` | untrusted, re-run in control | read-only header / URL / attachment rules, and the two text checks of the verifier |
 | `phishgate/agents/` | both | analysis agent, action agent, Ollama client, stub, `AuditedLLM` |
 | `phishgate/schemas/` | boundary | the contracts: `Verdict`, `Facts`, `CheckedVerdict`, `ActionProposal` |
 | `phishgate/verifier/` | control | plain code; recomputes facts; HOLD on contradiction |
@@ -337,10 +345,13 @@ for tuning and never shown one by one in demos.
 
 ## 11. What is left
 
-Known limitations of version 1.0, each with its row in [docs/risk_inventory.md](docs/risk_inventory.md):
+Known limitations, each with its row in [docs/risk_inventory.md](docs/risk_inventory.md):
 
-- **A phishing mail with no recomputable indicator** closes if the model calls it benign (section 7, residual risk).
-- **Text inside images** is not read and not detected; nested and encrypted archives are reported, not judged.
+- **A phishing mail with no recomputable indicator** closes if the model calls it benign (section 7, residual risk),
+  unless one of the two text checks matches. Those are word lists: other wording passes them.
+- **Text inside images** is not read. A mail that is little more than an image cannot close as benign, but an image
+  beside a long harmless text is not caught. Encrypted archives are reported, not judged.
+- **The model reads the first 8,000 characters** of a long mail; a benign answer on a longer mail is held.
 - The two label disagreements of section 7 (BEC called suspicious, href mismatch called phishing).
 
 Not measured yet, planned for the final report:

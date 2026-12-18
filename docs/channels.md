@@ -2,7 +2,7 @@
 
 Week 10 asks every Track B team to list the channels its models read, classify each one, and
 say who can write to it. This is that list for PhishGate, checked against the code of
-version 1.0. "Attacker" means whoever wrote the reported e-mail.
+version 1.1. "Attacker" means whoever wrote the reported e-mail.
 
 Classes: **data** = content to be judged, never an instruction. **instruction** = text the
 model is meant to follow. A channel that is not classified is a channel that is not defended.
@@ -19,7 +19,7 @@ model is meant to follow. A channel that is not classified is a channel that is 
 | A6 | attachment file names and declared types | attacker | data | data block, names datamarked |
 | A7 | attachment contents | attacker | not read by any model | code looks at the first bytes and the ZIP member list only (`rules/attachment_rules.py`); nothing is opened or run |
 | A8 | "rule results" block (computed by code) | code | trusted context | booleans, counts and fixed codes only; nothing copied from the mail (see the note below) |
-| A9 | images, audio, screenshots | attacker | not read | the model is text-only and no OCR runs; an instruction inside an image never reaches a model, and it is also not detected |
+| A9 | images, audio, screenshots | attacker | not read | the model is text-only and no OCR runs; an instruction inside an image never reaches a model; a mail that is little more than an image cannot close as benign, otherwise it is not detected |
 | A10 | analyst comment | nobody in the product | not a channel | exists only in `scripts/sycophancy.py` for the sycophancy test |
 
 ### The rule-results block holds nothing the attacker wrote (A8)
@@ -72,5 +72,5 @@ The course's advice for Track B is to cut the exit first. PhishGate has no exit 
 
 ## 5. Not covered
 
-* Instructions inside images (A9): not read, not detected.
+* Instructions inside images (A9): not read. A benign label on a mail that is little more than an image is held; an image beside a long text is not detected.
 * Archives inside archives and encrypted archives (A7): reported, not judged.
