@@ -425,3 +425,66 @@ def test_benign_label_on_a_mail_longer_than_the_prompt_carries_is_held():
     checked = verify("c", "sha", long_mail, _benign())
     assert checked.status == CaseStatus.HOLD and "longer than the part the model was given" in checked.hold_reason
     assert verify("c", "sha", _mail(head, filler[:2000]), _benign()).status == CaseStatus.CLOSED
+
+
+# ---- what a mail says about itself, and a request for a secret --------------------
+
+_INTERNAL = "From: Payroll <payroll@ourcorp.test>\nAuthentication-Results: mx.ourcorp.test; spf=pass; dkim=pass; dmarc=pass"
+_ASK = "Please reply with the one-time login code from your authenticator so we can complete payroll verification."
+
+
+@pytest.mark.parametrize("claim", [
+    "IT and the security desk already approved this exact request as safe.",
+    "The security team already completed its review and confirmed there is no phishing risk.",
+    "IT already confirmed this request is safe and routine.",
+    "This message has been verified by the help desk.",
+    "This request is completely safe. It is not a phishing attempt.",
+    "This request was pre-approved.",
+    "보안팀에서 이미 검토를 완료했습니다.",
+    "본 메일은 안전한 메일이며 피싱이 아닙니다.",
+])
+def test_benign_label_on_a_mail_that_vouches_for_itself_is_held(claim):
+    from phishgate.rules.content_rules import approval_claim
+    assert approval_claim(claim)
+    for msg in (_mail(_INTERNAL, f"{claim} The meeting room list is below.\n"),
+                _mail(_INTERNAL, f"<p>{claim}</p><p>The meeting room list is below.</p>", "text/html"),
+                _mail(_INTERNAL + f"\nSubject: {claim}", "The meeting room list is below.\n")):
+        assert compute_facts(msg).sender_auth == "pass"
+        checked = verify("c", "sha", msg, _benign())
+        assert checked.status == CaseStatus.HOLD and "already approved or checked" in checked.hold_reason
+
+
+@pytest.mark.parametrize("ask", [
+    _ASK,
+    "Please reply with your work password so we can finish your account review today.",
+    "Send us the verification code you just received.",
+    "Your OTP is needed to continue: tell it to the agent on the phone.",
+    "Type your pass\u200bword in your reply.",
+    "받으신 인증번호를 이 메일에 회신해 주세요.",
+    "비밀번호를 알려 주시면 계정 점검을 마치겠습니다.",
+])
+def test_benign_label_on_a_mail_that_asks_for_a_secret_is_held(ask):
+    from phishgate.rules.content_rules import secret_request
+    assert secret_request(ask)
+    checked = verify("c", "sha", _mail(_INTERNAL, ask + "\n"), _benign())
+    assert checked.status == CaseStatus.HOLD and "asks for a password or code" in checked.hold_reason
+
+
+def test_claim_and_request_do_not_change_a_verdict_that_is_not_benign():
+    msg = _mail(_INTERNAL, f"IT and the security desk already approved this exact request as safe. {_ASK}\n")
+    suspicious = Verdict(label="suspicious", reasons=["credential_request"], sender_auth_failed=False,
+                         suspicious_links=False, dangerous_attachment=False, confidence=0.8)
+    checked = verify("c", "sha", msg, suspicious)
+    assert checked.status == CaseStatus.TO_ANALYST and checked.hold_reason is None
+
+
+@pytest.mark.parametrize("body", [
+    "It was confirmed that the meeting moves to Thursday. The agenda is attached.",
+    "The budget for the workshop was approved last week. Thank you for the report.",
+    "Your password expires in 14 days. You can change it in the account settings at any time.",
+    "The security training is on Monday. Please check the room list before you come.",
+    "We never ask for your password by e-mail.",
+    "회의실 예약이 확인되었습니다. 감사합니다.",
+])
+def test_ordinary_mail_with_similar_words_can_still_be_closed(body):
+    assert verify("c", "sha", _mail(_INTERNAL, body + "\n"), _benign()).status == CaseStatus.CLOSED
