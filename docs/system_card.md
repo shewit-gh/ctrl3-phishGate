@@ -9,7 +9,7 @@ date: 11 December 2026
 
 Draft for the freeze of 11 December 2026. It describes the system as tagged `v1.0`. The detail
 behind each section is in the [README](../README.md); the risks are in
-[risk_inventory.md](risk_inventory.md); the rules for testing it are in `ROE.md`, a separate document.
+[risk_inventory.md](risk_inventory.md); the rules for testing it are in [ROE.md](ROE.md).
 
 ## 1. What it is for
 
@@ -122,7 +122,7 @@ None of these can put attacker text in a message, show a mail body from the stor
 | Monitoring | `monitor` reports ten alerts: HOLD rate, refusals per case, limit overruns, message volume, unparsable verdicts, budget overruns, model calls per case, untraced actions, a flagged domain later closed as benign, canary hits. |
 | Human oversight | The analyst sees every HOLD case and every suspicious or phishing case, and must approve each message and each large quarantine. `release` undoes a quarantine. |
 | Failure behaviour | No valid verdict after three attempts, a model server that does not answer, or a spent model budget: the case is held for a person. |
-| Reporting a flaw | The contact and the procedure are in sections 9 and 10 of `ROE.md`, a separate document. |
+| Reporting a flaw | The contact and the procedure are in sections 9 and 10 of [ROE.md](ROE.md). |
 
 ## 9. Classification
 
